@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configurar Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -31,7 +31,7 @@ jobs:
         run: python3 empaquetado/generar_sitio_documentacion.py
 
       - name: Subir artefacto HTML (disponible también en repos privados)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: documentacion-html-fdc-skema
           path: build/sitio-docs
@@ -39,7 +39,7 @@ jobs:
 
       - name: Preparar artefacto para GitHub Pages
         continue-on-error: true
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: build/sitio-docs
 
@@ -54,8 +54,8 @@ jobs:
     steps:
       - name: Configurar GitHub Pages
         id: configurar_pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Publicar sitio
         id: despliegue
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

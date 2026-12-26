@@ -29,20 +29,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Instalar bibliotecas gráficas del sistema para Qt 6
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
-            libxcb1 libxcb-cursor0 libfontconfig1 libfreetype6 libglib2.0-bin \
-            libx11-6 libx11-xcb1 libwayland-client0
+            libgl1 libegl1 libopengl0 libgbm1 libdrm2 libdbus-1-3 \
+            libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 \
+            libglib2.0-bin libx11-6 libx11-xcb1 libwayland-client0 \
+            libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxcomposite1 libxdamage1 \
+            libxrandr2 libxtst6 libnss3 libnspr4
+          sudo apt-get install -y --no-install-recommends libcups2t64 || sudo apt-get install -y --no-install-recommends libcups2
 
       - name: Configurar uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
-          enable-cache: true
+          version: "0.14.0"
+          enable-cache: false
 
       - name: Sincronizar entorno Python 3.13
         run: uv sync --frozen --python 3.13 --python-preference only-managed
@@ -82,21 +88,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Clonar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Instalar herramientas de empaquetado y bibliotecas Qt 6
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dpkg-dev squashfs-tools gcc binutils \
-            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
-            libxcb1 libxcb-cursor0 libfontconfig1 libfreetype6 libglib2.0-bin \
-            libx11-6 libx11-xcb1 libwayland-client0
+            libgl1 libegl1 libopengl0 libgbm1 libdrm2 libdbus-1-3 \
+            libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 \
+            libglib2.0-bin libx11-6 libx11-xcb1 libwayland-client0 \
+            libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxcomposite1 libxdamage1 \
+            libxrandr2 libxtst6 libnss3 libnspr4
+          sudo apt-get install -y --no-install-recommends libcups2t64 || sudo apt-get install -y --no-install-recommends libcups2
 
       - name: Configurar uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
-          enable-cache: true
+          version: "0.14.0"
+          enable-cache: false
 
       - name: Construir paquetes distribuibles
         run: ./empaquetado/construir_paquetes.sh
@@ -110,7 +122,7 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS.txt)
 
       - name: Subir artefactos a GitHub Actions
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: paquetes-fdc-skema-linux-x86_64
           path: dist/*
@@ -118,9 +130,13 @@ jobs:
 
       - name: Publicar en GitHub Releases
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publicar_release)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.etiqueta_manual }}
-          name: FDC-SKEMA ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.etiqueta_manual }}
-          body_path: CHANGELOG.md
-          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ETIQUETA_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.etiqueta_manual }}
+        run: |
+          uv run python empaquetado/subir_release_github.py \
+            --repositorio "${GITHUB_REPOSITORY}" \
+            --etiqueta "${ETIQUETA_RELEASE}" \
+            --titulo "FDC-SKEMA ${ETIQUETA_RELEASE}" \
+            --archivo-notas CHANGELOG.md \
+            dist/*
