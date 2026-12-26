@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.temas import GestorTemas, pintar_fondo_ventana
+from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
     SEIS_DECIMALES,
@@ -175,18 +176,17 @@ class DialogoTasasConversorMundial(QDialog):
         )
         self.campo_buscar_moneda.textChanged.connect(lambda _t: self.refrescar_panel())
         self.combo_filtro_region = QComboBox()
-        self.combo_filtro_region.addItems(
-            [
-                "Todas las monedas",
-                "Mis monedas activas",
-                "América",
-                "Europa",
-                "Asia y Medio Oriente",
-                "África",
-                "Oceanía",
-                "Digital",
-            ]
-        )
+        for etiqueta_reg in (
+            "Todas las monedas",
+            "Mis monedas activas",
+            "América",
+            "Europa",
+            "Asia y Medio Oriente",
+            "África",
+            "Oceanía",
+            "Digital",
+        ):
+            self.combo_filtro_region.addItem(etiqueta_reg, etiqueta_reg)
         self.combo_filtro_region.currentIndexChanged.connect(lambda _i: self.refrescar_panel())
         fila_filtros.addWidget(self.campo_buscar_moneda, 1)
         fila_filtros.addWidget(self.combo_filtro_region)
@@ -366,7 +366,9 @@ class DialogoTasasConversorMundial(QDialog):
 
         # Filtro y tabla mundial
         filtro_texto = self.campo_buscar_moneda.text().strip().lower()
-        filtro_region = self.combo_filtro_region.currentText()
+        filtro_region = str(
+            self.combo_filtro_region.currentData() or self.combo_filtro_region.currentText()
+        )
         entradas = self._recopilar_entradas_monedas()
 
         self.tabla_tasas.setRowCount(0)

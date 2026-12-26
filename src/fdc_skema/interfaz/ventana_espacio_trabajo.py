@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import QCoreApplication, QDate, QEvent, QKeyCombination, QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QDate, QEvent, QKeyCombination, QLocale, QObject, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -45,6 +45,7 @@ from fdc_skema.interfaz.componentes.identidad_perfil import WidgetIdentidadAmbit
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import BarraVisorTasas
 from fdc_skema.interfaz.temas import GestorTemas, construir_qpalette, pintar_fondo_ventana
+from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.interfaz.widget_calendario import detectar_atajo_ambito_teclado
 from fdc_skema.interfaz.vistas.vista_capacidad_endeudamiento import VistaCapacidadEndeudamiento
@@ -492,12 +493,26 @@ class VentanaEspacioTrabajo(QWidget):
 
         if self.gestor_temas is not None:
             self.gestor_temas.tema_cambiado.connect(self._aplicar_tema_ventana)
+        obtener_gestor_idioma().idioma_cambiado.connect(self._aplicar_idioma_ventana)
         aplicacion = QApplication.instance()
         if aplicacion is not None:
             aplicacion.installEventFilter(self)
         self._aplicar_tema_ventana()
         self.actualizar_configuracion()
         self.cambiar_a_ambito(self.ambito_activo)
+        self._aplicar_idioma_ventana()
+
+    def _aplicar_idioma_ventana(self, *_args) -> None:
+        idioma = obtener_gestor_idioma().idioma_efectivo
+        locale_cal = (
+            QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
+            if idioma == "en"
+            else QLocale(QLocale.Language.Spanish, QLocale.Country.Spain)
+        )
+        self.calendario_navegador.setLocale(locale_cal)
+        self._configurar_geometria_calendario()
+        obtener_gestor_idioma().aplicar_a_widget(self)
+        self.vista_tablero.graficos._refrescar_lienzos()
 
     def eventFilter(self, objeto: QObject, evento: QEvent) -> bool:  # noqa: N802
         if (
@@ -673,6 +688,7 @@ class VentanaEspacioTrabajo(QWidget):
         self.barra_pestanas.blockSignals(False)
         self.etiqueta_atajos_pestanas.setText(f"Ctrl+1…{self.barra_pestanas.count()}")
         self._al_cambiar_pestana(indice_destino)
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     def _al_cambiar_pestana(self, indice: int) -> None:
         dato = self.barra_pestanas.tabData(indice)
@@ -755,6 +771,7 @@ class VentanaEspacioTrabajo(QWidget):
         self.refrescar_todo()
         self._sincronizar_hoja()
         self._refrescar_panel_horario()
+        self._aplicar_idioma_ventana()
         return True
 
     def abrir_en_ambito(self, ambito: str) -> None:
@@ -776,6 +793,7 @@ class VentanaEspacioTrabajo(QWidget):
         self.guardar_pendientes()
         self._sincronizar_hoja()
         self._refrescar_panel_horario()
+        self._aplicar_idioma_ventana()
 
     def _fecha_actual(self) -> str:
         fecha = self.calendario_navegador.selectedDate()
@@ -906,6 +924,7 @@ class VentanaEspacioTrabajo(QWidget):
             aviso.setWordWrap(True)
             self.diseno_horario.addWidget(aviso)
             self.diseno_horario.addStretch(1)
+            obtener_gestor_idioma().aplicar_a_widget(self.panel_horario)
             return
 
         if not resumen.eventos and not resumen.compromisos:
@@ -913,6 +932,7 @@ class VentanaEspacioTrabajo(QWidget):
             vacio.setWordWrap(True)
             self.diseno_horario.addWidget(vacio)
             self.diseno_horario.addStretch(1)
+            obtener_gestor_idioma().aplicar_a_widget(self.panel_horario)
             return
 
         dec = self.gestor_ajustes.decimales_monto if self.gestor_ajustes is not None else 2
@@ -935,6 +955,7 @@ class VentanaEspacioTrabajo(QWidget):
             )
             self.diseno_horario.addWidget(tarjeta)
         self.diseno_horario.addStretch(1)
+        obtener_gestor_idioma().aplicar_a_widget(self.panel_horario)
 
     def refrescar_todo(self) -> None:
         if self.gestor_ajustes is not None:
@@ -956,6 +977,7 @@ class VentanaEspacioTrabajo(QWidget):
         except ErrorBovedaBloqueada:
             return
         self._refrescar_panel_horario()
+        self._aplicar_idioma_ventana()
 
     def hideEvent(self, evento: QHideEvent) -> None:  # noqa: N802
         self.guardar_pendientes()

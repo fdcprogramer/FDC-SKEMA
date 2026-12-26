@@ -8,6 +8,7 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
+from fdc_skema.interfaz.traductor_ui import tr
 from fdc_skema.nucleo.base_datos import formatear_monto_contable
 
 CERO = Decimal("0.00")
@@ -80,7 +81,7 @@ class _LienzoGastosPresupuesto(_PanelGraficoBase):
         fuente.setBold(True)
         pintor.setFont(fuente)
         pintor.setPen(color_texto)
-        pintor.drawText(margen_x, 18, "Gastos vs. Presupuesto")
+        pintor.drawText(margen_x, 18, tr("Gastos vs. Presupuesto"))
 
         fuente.setBold(False)
         fuente.setPointSize(max(7, fuente.pointSize() - 1))
@@ -92,7 +93,7 @@ class _LienzoGastosPresupuesto(_PanelGraficoBase):
             pintor.drawText(
                 QRect(margen_x, 30, ancho - margen_x * 2, alto - 40),
                 Qt.AlignmentFlag.AlignCenter,
-                "Sin gastos o presupuestos en el periodo.",
+                tr("Sin gastos o presupuestos en el periodo."),
             )
             pintor.end()
             return
@@ -148,7 +149,7 @@ class _LienzoLiquidezCuentas(_PanelGraficoBase):
         fuente.setBold(True)
         pintor.setFont(fuente)
         pintor.setPen(color_texto)
-        pintor.drawText(margen_x, 17, "Liquidez por cuenta")
+        pintor.drawText(margen_x, 17, tr("Liquidez por cuenta"))
 
         if ancho >= 210:
             total_txt = formatear_monto_contable(self._contenedor._liquidez_total, dec)
@@ -167,7 +168,7 @@ class _LienzoLiquidezCuentas(_PanelGraficoBase):
             pintor.drawText(
                 QRect(margen_x, 24, max(40, ancho - margen_x * 2), max(20, alto - 30)),
                 Qt.AlignmentFlag.AlignCenter,
-                "Sin cuentas activas con saldo positivo.",
+                tr("Sin cuentas activas con saldo positivo."),
             )
             pintor.end()
             return
@@ -221,9 +222,9 @@ class _LienzoLiquidezCuentas(_PanelGraficoBase):
         ly = alto - 13
         pintor.fillRect(margen_x, ly + 2, 7, 6, color_acento)
         pintor.setPen(color_texto)
-        pintor.drawText(margen_x + 10, ly + 8, "Actual")
+        pintor.drawText(margen_x + 10, ly + 8, tr("Actual"))
         pintor.fillRect(margen_x + 56, ly + 2, 7, 6, color_ref)
-        pintor.drawText(margen_x + 66, ly + 8, "Inicial")
+        pintor.drawText(margen_x + 66, ly + 8, tr("Inicial"))
         pintor.end()
 
 
@@ -247,7 +248,7 @@ class _LienzoFlujoSeisMeses(_PanelGraficoBase):
         fuente.setBold(True)
         pintor.setFont(fuente)
         pintor.setPen(color_texto)
-        pintor.drawText(margen_x, 17, "Ingresos vs. Gastos (6 meses)")
+        pintor.drawText(margen_x, 17, tr("Ingresos vs. Gastos (6 meses)"))
 
         fuente.setBold(False)
         fuente.setPointSize(max(7, fuente.pointSize() - 1))
@@ -258,10 +259,10 @@ class _LienzoFlujoSeisMeses(_PanelGraficoBase):
         if ancho >= 260:
             lx_ing = ancho - 118
             pintor.fillRect(lx_ing, 9, 7, 7, color_ingreso)
-            pintor.drawText(lx_ing + 10, 16, "Ingresos")
+            pintor.drawText(lx_ing + 10, 16, tr("Ingresos"))
             lx_gas = ancho - 58
             pintor.fillRect(lx_gas, 9, 7, 7, color_gasto)
-            pintor.drawText(lx_gas + 10, 16, "Gastos")
+            pintor.drawText(lx_gas + 10, 16, tr("Gastos"))
 
         ingresos = self._contenedor._ingresos
         gastos = self._contenedor._gastos
@@ -287,7 +288,7 @@ class _LienzoFlujoSeisMeses(_PanelGraficoBase):
             if h_gas > 0:
                 pintor.fillRect(gx + ancho_barra + 2, base_y - h_gas, ancho_barra, h_gas, color_gasto)
 
-            etiqueta = etiquetas[idx][:6] if idx < len(etiquetas) else ""
+            etiqueta = tr(etiquetas[idx][:6]) if idx < len(etiquetas) else ""
             pintor.setPen(color_texto)
             pintor.drawText(
                 QRect(gx - 2, base_y + 2, paso_grupo, 16),

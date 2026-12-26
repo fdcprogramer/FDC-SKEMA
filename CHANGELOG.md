@@ -1,5 +1,26 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.6] — 2026-12-26
+
+Soporte **multi-idioma nativo y en vivo (`Automático del sistema` / `Español` / `English`)** en toda la interfaz de **FDC-SKEMA** (`Linux x86_64`), permitiendo a usuarios de cualquier país utilizar la aplicación en inglés o español desde el primer arranque o cambiar de idioma en caliente sin reiniciar ni perder datos.
+
+### Novedades y mejoras
+- **Selector de idioma en `Configuración → General` (`Idioma de la interfaz`):**
+  - `Automático del sistema (Español / English)` (predeterminado): detecta el idioma del sistema operativo (`es_*` → Español; cualquier otro → English).
+  - `Español` e `English` con **previsualización instantánea** en toda la interfaz (y reversión limpia si cierras sin guardar).
+- **Cobertura completa e instantánea (`GestorIdioma` + `traducciones_en.py`):** traduce en vivo el widget flotante, itinerario, Espacio de Trabajo, calendario navegador (`QLocale`), las 8 vistas contables, gráficos vectoriales (`QPainter`), calculadora contable, acciones hover, diálogo de posposición, conversor mundial, Configuración, Desbloqueo, alertas, mensajes de diálogo y menú de bandeja del sistema — **sin alterar nunca los datos propios del usuario**.
+- **Blindaje de selectores `QComboBox` por `itemData`:** cuentas, categorías, flujos, frecuencias de tasas y filtros de región operan por identificador interno independientemente del idioma mostrado.
+- **Compatibilidad KWin Wayland bilingüe:** los scripts de capa reconocen tanto `"Espacio de trabajo"` como `"Workspace"`.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.6_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.6-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.6-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.6-py3-none-any.whl` y `fdc_skema-0.1.6.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.5] — 2026-12-26
 
 Corrección integral del recorte horizontal del **calendario navegador** y liberación de **todos los divisores verticales y horizontales** (`QSplitter` reales, con área de agarre de `6 px`, incl. las divisiones internas de los gráficos de **Resumen Financiero**) para `Linux x86_64`, preservando íntegramente los datos de usuarios existentes.

@@ -40,7 +40,7 @@ def peticion_json(
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "FDC-SKEMA-Publicador/0.1.5",
+        "User-Agent": "FDC-SKEMA-Publicador/0.1.6",
     }
     if datos is not None:
         cabeceras["Content-Type"] = "application/json"
@@ -70,7 +70,7 @@ def subir_activo(
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "FDC-SKEMA-Publicador/0.1.5",
+        "User-Agent": "FDC-SKEMA-Publicador/0.1.6",
         "Content-Type": "application/octet-stream",
         "Content-Length": str(len(contenido)),
     }

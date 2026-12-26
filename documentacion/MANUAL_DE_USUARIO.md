@@ -10,19 +10,19 @@
 
 1. **Paquete `.deb` (Kubuntu, Ubuntu, Debian, Linux Mint, KDE neon):**
    ```bash
-   sudo apt install ./dist/fdc-skema_0.1.5_amd64.deb
+   sudo apt install ./dist/fdc-skema_0.1.6_amd64.deb
    ```
    Aparecerá en el menú de aplicaciones bajo **Oficina / Finanzas** como **FDC-SKEMA**.
 2. **Paquete `.AppImage` (cualquier distribución Linux):**
    ```bash
-   chmod +x ./dist/FDC-SKEMA-0.1.5-x86_64.AppImage
-   ./dist/FDC-SKEMA-0.1.5-x86_64.AppImage
+   chmod +x ./dist/FDC-SKEMA-0.1.6-x86_64.AppImage
+   ./dist/FDC-SKEMA-0.1.6-x86_64.AppImage
    ```
    No requiere `libfuse2`: si no está instalado `squashfuse`, utiliza `unsquashfs` (paquete `squashfs-tools`) para preparar una caché privada en `$XDG_CACHE_HOME/fdc-skema/` y reutilizarla en los siguientes arranques.
 3. **Archivo portable `.tar.gz`:**
    ```bash
-   tar -xzf ./dist/fdc-skema-0.1.5-linux-x86_64.tar.gz
-   ./fdc-skema-0.1.5-linux-x86_64/fdc-skema
+   tar -xzf ./dist/fdc-skema-0.1.6-linux-x86_64.tar.gz
+   ./fdc-skema-0.1.6-linux-x86_64/fdc-skema
    ```
 4. **Desde el código fuente (desarrolladores):**
    ```bash

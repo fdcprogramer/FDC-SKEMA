@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from fdc_skema.interfaz.dialogo_configuracion import DialogoConfiguracion
 from fdc_skema.interfaz.dialogo_desbloqueo import DialogoDesbloqueo
 from fdc_skema.interfaz.temas import GestorTemas
+from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.interfaz.ventana_espacio_trabajo import VentanaEspacioTrabajo
 from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.interfaz.widget_calendario import WidgetCalendarioEscritorio
@@ -48,7 +49,7 @@ from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.5"
+VERSION_APLICACION = "0.1.6"
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,
@@ -326,6 +327,9 @@ def main() -> None:
 
     gestor_ajustes = GestorAjustes()
     establecer_decimales_monto_ui(gestor_ajustes.decimales_monto)
+    gestor_idioma = obtener_gestor_idioma()
+    gestor_idioma.instalar_en_aplicacion(aplicacion)
+    gestor_idioma.establecer_idioma(gestor_ajustes.idioma, emitir=False)
     asegurar_desktop_file(
         gestor_ajustes.atajo_global_agenda,
         gestor_ajustes.atajo_traer_frente,
@@ -518,6 +522,7 @@ def main() -> None:
         acc_salir = QAction("Salir", menu_bandeja)
         acc_salir.triggered.connect(salir_aplicacion)
         menu_bandeja.addAction(acc_salir)
+        gestor_idioma.aplicar_a_menu(menu_bandeja)
 
     gestor_atajos = GestorAtajos()
     gestor_atajos.iniciar_servidor_ipc()
@@ -536,6 +541,7 @@ def main() -> None:
 
     def aplicar_configuracion_viva() -> None:
         establecer_decimales_monto_ui(gestor_ajustes.decimales_monto)
+        gestor_idioma.establecer_idioma(gestor_ajustes.idioma)
         compuerta.configurar(
             gestor_ajustes.permiso_internet,
             (not gestor_bd.tiene_boveda) or gestor_bd.boveda_desbloqueada,

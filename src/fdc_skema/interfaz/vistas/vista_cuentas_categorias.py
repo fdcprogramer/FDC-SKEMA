@@ -189,7 +189,7 @@ class VistaCuentasCategorias(QWidget):
         self.moneda_nombre.setText(self.tabla_monedas.item(fila, 1).text())
         self.moneda_simbolo.setText(self.tabla_monedas.item(fila, 2).text())
         self.moneda_tasa.setText(self.tabla_monedas.item(fila, 3).text())
-        self.moneda_principal.setChecked(self.tabla_monedas.item(fila, 4).text() == "Sí")
+        self.moneda_principal.setChecked(self.tabla_monedas.item(fila, 4).text() in ("Sí", "Yes"))
 
     def _eliminar_moneda(self) -> None:
         fila = self.tabla_monedas.currentRow()
@@ -385,7 +385,7 @@ class VistaCuentasCategorias(QWidget):
         if indice_moneda >= 0:
             self.cuenta_moneda.setCurrentIndex(indice_moneda)
         self.cuenta_saldo_inicial.establecer_valor(self.tabla_cuentas.item(fila, 5).text())
-        self.cuenta_activa.setChecked(self.tabla_cuentas.item(fila, 7).text() == "Activa")
+        self.cuenta_activa.setChecked(self.tabla_cuentas.item(fila, 7).text() in ("Activa", "Active"))
         self.etiqueta_modo_cuenta.setText(f"✎ Editando cuenta: {self.tabla_cuentas.item(fila, 1).text()}")
 
     # ------------------------------------------------------------------

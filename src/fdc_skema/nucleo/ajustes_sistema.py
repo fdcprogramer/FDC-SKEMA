@@ -12,6 +12,7 @@ from typing import Any
 from fdc_skema.nucleo.rutas_sistema import obtener_ruta_ajustes
 
 TEMAS_VALIDOS = ("sistema", "claro", "oscuro", "alto_contraste", "personalizado")
+IDIOMAS_VALIDOS = ("sistema", "es", "en")
 ETIQUETAS_AMBITO_VALIDAS = ("solo_personal", "solo_negocio", "personal_negocio")
 FRECUENCIAS_TASA_VALIDAS = ("manual", "15_min", "1_hora", "6_horas", "24_horas")
 PORTALES_TASAS_VALIDOS = (
@@ -39,6 +40,7 @@ COLORES_PERSONALIZADOS_BASE: dict[str, str] = {
 }
 
 VALORES_INICIALES: dict[str, Any] = {
+    "idioma": "sistema",
     "tema": "sistema",
     "filtro_ambito": "todo",
     "nombre_hogar": "Mi hogar",
@@ -198,6 +200,16 @@ class GestorAjustes:
                 hubo_cambio = True
         if hubo_cambio:
             self.guardar()
+
+    @property
+    def idioma(self) -> str:
+        valor = str(self._datos.get("idioma", "sistema")).strip().lower()
+        return valor if valor in IDIOMAS_VALIDOS else "sistema"
+
+    @idioma.setter
+    def idioma(self, nuevo_idioma: str) -> None:
+        idioma = str(nuevo_idioma).strip().lower()
+        self.guardar_valor("idioma", idioma if idioma in IDIOMAS_VALIDOS else "sistema")
 
     @property
     def tema(self) -> str:
@@ -785,6 +797,7 @@ __all__ = [
     "ETIQUETAS_AMBITO_VALIDAS",
     "FRECUENCIAS_TASA_VALIDAS",
     "GestorAjustes",
+    "IDIOMAS_VALIDOS",
     "PORTALES_CRIPTO_VALIDOS",
     "PORTALES_TASAS_VALIDOS",
     "TEMAS_VALIDOS",

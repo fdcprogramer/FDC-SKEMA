@@ -43,6 +43,7 @@ from fdc_skema.interfaz.componentes.identidad_perfil import (
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import DialogoTasasConversorMundial
 from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.temas import GestorTemas, pintar_fondo_ventana
+from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.nucleo.ajustes_sistema import (
     COLORES_PERSONALIZADOS_BASE,
@@ -225,6 +226,11 @@ class DialogoConfiguracion(QDialog):
         formulario.setSpacing(10)
 
         self.ed_nombre_hogar = QLineEdit()
+        self.cmb_idioma = QComboBox()
+        self.cmb_idioma.addItem("Automático del sistema (Español / English)", "sistema")
+        self.cmb_idioma.addItem("Español", "es")
+        self.cmb_idioma.addItem("English", "en")
+        self.cmb_idioma.currentIndexChanged.connect(self._previsualizar_idioma)
         self.cmb_ambitos = QComboBox()
         self.cmb_ambitos.addItem("Solo Personal", "solo_personal")
         self.cmb_ambitos.addItem("Solo Negocio", "solo_negocio")
@@ -326,6 +332,7 @@ class DialogoConfiguracion(QDialog):
         fila_decimales.addWidget(self.lbl_ejemplo_decimales)
         fila_decimales.addStretch(1)
 
+        formulario.addRow("Idioma de la interfaz:", self.cmb_idioma)
         formulario.addRow("Nombre del hogar:", self.ed_nombre_hogar)
         formulario.addRow("Ámbitos activos:", self.cmb_ambitos)
         formulario.addRow("Modo de presencia:", self.cmb_presencia)
@@ -390,7 +397,8 @@ class DialogoConfiguracion(QDialog):
         ed_cta_nombre = QLineEdit()
         ed_cta_nombre.setPlaceholderText("Nombre de cuenta")
         cmb_cta_tipo = QComboBox()
-        cmb_cta_tipo.addItems(list(TIPOS_CUENTA))
+        for t_cta in TIPOS_CUENTA:
+            cmb_cta_tipo.addItem(t_cta, t_cta)
 
         fila_cta_mon = QHBoxLayout()
         cmb_cta_moneda = QComboBox()
@@ -449,10 +457,12 @@ class DialogoConfiguracion(QDialog):
 
         fila_cat_fc = QHBoxLayout()
         cmb_cat_flujo = QComboBox()
-        cmb_cat_flujo.addItems(list(FLUJOS_CATEGORIA))
+        for f_cat in FLUJOS_CATEGORIA:
+            cmb_cat_flujo.addItem(f_cat, f_cat)
         cmb_cat_grupo = QComboBox()
         cmb_cat_grupo.setEditable(True)
-        cmb_cat_grupo.addItems(list(GRUPOS_PRESUPUESTO))
+        for g_cat in GRUPOS_PRESUPUESTO:
+            cmb_cat_grupo.addItem(g_cat, g_cat)
         fila_cat_fc.addWidget(cmb_cat_flujo, 1)
         fila_cat_fc.addWidget(cmb_cat_grupo, 1)
 
@@ -855,7 +865,8 @@ class DialogoConfiguracion(QDialog):
         self.ed_url_tasas_cripto = QLineEdit()
         self.ed_url_tasas_cripto.setPlaceholderText("https://.../tasas-cripto.json")
         self.frecuencia_tasas = QComboBox()
-        self.frecuencia_tasas.addItems(list(FRECUENCIAS_TASA_VALIDAS))
+        for frec_t in FRECUENCIAS_TASA_VALIDAS:
+            self.frecuencia_tasas.addItem(frec_t, frec_t)
         self.boton_actualizar_tasas = QPushButton("Actualizar tasas ahora")
         self.boton_actualizar_tasas.clicked.connect(self._actualizar_tasas_ahora)
         self.boton_abrir_conversor_cfg = QPushButton("Abrir conversor multimoneda…")
@@ -1190,6 +1201,7 @@ class DialogoConfiguracion(QDialog):
         self._cargando_valores = True
         try:
             a = self.gestor_ajustes
+            self._seleccionar_en_combo_por_dato(self.cmb_idioma, a.idioma)
             self.ed_nombre_hogar.setText(a.nombre_hogar)
             self._seleccionar_en_combo_por_dato(self.cmb_ambitos, a.ambitos_activos)
             self._seleccionar_en_combo_por_dato(self.cmb_presencia, a.modo_oculto)
@@ -1247,7 +1259,11 @@ class DialogoConfiguracion(QDialog):
             self._seleccionar_en_combo_por_dato(self.cmb_portal_tasas_cripto, a.portal_tasas_cripto)
             self.ed_url_tasas_cripto.setText(a.url_tasas_cripto)
             self._al_cambiar_portal_cripto()
-            self.frecuencia_tasas.setCurrentText(a.frecuencia_tasas)
+            idx_frec = self.frecuencia_tasas.findData(a.frecuencia_tasas)
+            if idx_frec >= 0:
+                self.frecuencia_tasas.setCurrentIndex(idx_frec)
+            else:
+                self.frecuencia_tasas.setCurrentText(a.frecuencia_tasas)
             self.ed_url_ia.setText(a.url_motor_ia)
             self.ed_modelo_ia.setText(a.modelo_ia)
             self.chk_ia_analisis.setChecked(a.permiso_ia_analisis)
@@ -1282,6 +1298,18 @@ class DialogoConfiguracion(QDialog):
     def showEvent(self, evento: QShowEvent) -> None:  # noqa: N802
         super().showEvent(evento)
         self.cargar_valores_actuales()
+        obtener_gestor_idioma().aplicar_a_widget(self)
+
+    def reject(self) -> None:
+        obtener_gestor_idioma().establecer_idioma(self.gestor_ajustes.idioma)
+        super().reject()
+
+    def _previsualizar_idioma(self) -> None:
+        if self._cargando_valores:
+            return
+        idioma_sel = str(self.cmb_idioma.currentData() or "sistema")
+        obtener_gestor_idioma().establecer_idioma(idioma_sel)
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     # ------------------------------------------------------------------
     # Acciones interactivas
@@ -1447,7 +1475,9 @@ class DialogoConfiguracion(QDialog):
         datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
         tipo_real = str(datos_extra[0]) if isinstance(datos_extra, tuple) and datos_extra else ""
         c["ed_cta_nombre"].setText(tabla.item(fila, 1).text())
-        indice_tipo = c["cmb_cta_tipo"].findText(tipo_real)
+        indice_tipo = c["cmb_cta_tipo"].findData(tipo_real)
+        if indice_tipo < 0:
+            indice_tipo = c["cmb_cta_tipo"].findText(tipo_real)
         if indice_tipo >= 0:
             c["cmb_cta_tipo"].setCurrentIndex(indice_tipo)
         c["cmb_cta_moneda"].setCurrentText(tabla.item(fila, 3).text())
@@ -1479,7 +1509,7 @@ class DialogoConfiguracion(QDialog):
         try:
             ServicioFinanzas(self.gestor_bd).agregar_cuenta(
                 nombre=c["ed_cta_nombre"].text(),
-                tipo=c["cmb_cta_tipo"].currentText(),
+                tipo=str(c["cmb_cta_tipo"].currentData() or c["cmb_cta_tipo"].currentText()),
                 ambito=ambito,
                 codigo_moneda=c["cmb_cta_moneda"].currentText().strip().upper(),
                 saldo_inicial=c["ed_cta_saldo"].texto_canonico(),
@@ -1506,7 +1536,7 @@ class DialogoConfiguracion(QDialog):
             ServicioFinanzas(self.gestor_bd).editar_cuenta(
                 id_cuenta=id_cuenta,
                 nombre=c["ed_cta_nombre"].text(),
-                tipo=c["cmb_cta_tipo"].currentText(),
+                tipo=str(c["cmb_cta_tipo"].currentData() or c["cmb_cta_tipo"].currentText()),
                 ambito=ambito,
                 codigo_moneda=c["cmb_cta_moneda"].currentText().strip().upper(),
                 activa=activa,
@@ -1544,7 +1574,9 @@ class DialogoConfiguracion(QDialog):
         if plantilla is None:
             return
         c["ed_cat_nombre"].setText(plantilla.nombre)
-        idx_flujo = c["cmb_cat_flujo"].findText(plantilla.flujo)
+        idx_flujo = c["cmb_cat_flujo"].findData(plantilla.flujo)
+        if idx_flujo < 0:
+            idx_flujo = c["cmb_cat_flujo"].findText(plantilla.flujo)
         if idx_flujo >= 0:
             c["cmb_cat_flujo"].setCurrentIndex(idx_flujo)
         c["cmb_cat_grupo"].setCurrentText(plantilla.grupo_presupuesto)
@@ -1560,7 +1592,9 @@ class DialogoConfiguracion(QDialog):
             return
         flujo_real, grupo_real, moneda_real, frec_real, dia_real, mes_real = datos_extra
         c["ed_cat_nombre"].setText(tabla.item(fila, 1).text())
-        idx_flujo = c["cmb_cat_flujo"].findText(str(flujo_real))
+        idx_flujo = c["cmb_cat_flujo"].findData(str(flujo_real))
+        if idx_flujo < 0:
+            idx_flujo = c["cmb_cat_flujo"].findText(str(flujo_real))
         if idx_flujo >= 0:
             c["cmb_cat_flujo"].setCurrentIndex(idx_flujo)
         c["cmb_cat_grupo"].setCurrentText(str(grupo_real))
@@ -1599,11 +1633,18 @@ class DialogoConfiguracion(QDialog):
         c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
         try:
             frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
+            texto_grp = c["cmb_cat_grupo"].currentText().strip() or "necesidad"
+            idx_grp = c["cmb_cat_grupo"].findText(texto_grp)
+            grupo_final = (
+                str(c["cmb_cat_grupo"].itemData(idx_grp) or texto_grp)
+                if idx_grp >= 0
+                else texto_grp
+            )
             ServicioFinanzas(self.gestor_bd).agregar_categoria(
                 nombre=c["ed_cat_nombre"].text(),
-                flujo=c["cmb_cat_flujo"].currentText(),
+                flujo=str(c["cmb_cat_flujo"].currentData() or c["cmb_cat_flujo"].currentText()),
                 ambito=ambito,
-                grupo_presupuesto=c["cmb_cat_grupo"].currentText().strip() or "necesidad",
+                grupo_presupuesto=grupo_final,
                 presupuesto_mensual=c["ed_cat_presup"].texto_canonico(),
                 dia_vencimiento=dia,
                 codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
@@ -1628,12 +1669,19 @@ class DialogoConfiguracion(QDialog):
         id_categoria = int(tabla.item(fila, 0).text())
         try:
             frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
+            texto_grp = c["cmb_cat_grupo"].currentText().strip() or "necesidad"
+            idx_grp = c["cmb_cat_grupo"].findText(texto_grp)
+            grupo_final = (
+                str(c["cmb_cat_grupo"].itemData(idx_grp) or texto_grp)
+                if idx_grp >= 0
+                else texto_grp
+            )
             ServicioFinanzas(self.gestor_bd).editar_categoria(
                 id_categoria=id_categoria,
                 nombre=c["ed_cat_nombre"].text(),
-                flujo=c["cmb_cat_flujo"].currentText(),
+                flujo=str(c["cmb_cat_flujo"].currentData() or c["cmb_cat_flujo"].currentText()),
                 ambito=ambito,
-                grupo_presupuesto=c["cmb_cat_grupo"].currentText().strip() or "necesidad",
+                grupo_presupuesto=grupo_final,
                 presupuesto_mensual=c["ed_cat_presup"].texto_canonico(),
                 dia_vencimiento=dia,
                 codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
@@ -1871,6 +1919,7 @@ class DialogoConfiguracion(QDialog):
 
         self.gestor_ajustes.guardar_bloque(
             {
+                "idioma": str(self.cmb_idioma.currentData() or "sistema"),
                 "nombre_hogar": self.ed_nombre_hogar.text().strip() or "Mi hogar",
                 "ambitos_activos": self.cmb_ambitos.currentData(),
                 "modo_oculto": bool(self.cmb_presencia.currentData()),
@@ -1913,7 +1962,9 @@ class DialogoConfiguracion(QDialog):
                 ],
                 "url_tasas": self.ed_url_tasas.text().strip(),
                 "url_tasas_cripto": self.ed_url_tasas_cripto.text().strip(),
-                "frecuencia_tasas": self.frecuencia_tasas.currentText(),
+                "frecuencia_tasas": str(
+                    self.frecuencia_tasas.currentData() or self.frecuencia_tasas.currentText()
+                ),
                 "url_motor_ia": self.ed_url_ia.text().strip(),
                 "modelo_ia": self.ed_modelo_ia.text().strip(),
                 "permiso_ia_analisis": self.chk_ia_analisis.isChecked(),
@@ -1936,6 +1987,7 @@ class DialogoConfiguracion(QDialog):
         if self.gestor_temas is not None:
             self.gestor_temas.aplicar()
         establecer_decimales_monto_ui(self.spn_decimales_monto.value())
+        obtener_gestor_idioma().establecer_idioma(str(self.cmb_idioma.currentData() or "sistema"))
         self.configuracion_aplicada.emit()
         self.accept()
 

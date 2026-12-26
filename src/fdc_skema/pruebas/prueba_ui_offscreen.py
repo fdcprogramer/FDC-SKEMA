@@ -36,6 +36,11 @@ from fdc_skema.interfaz.temas import (
     construir_qss,
     construir_qss_widget_flotante,
 )
+from fdc_skema.interfaz.traductor_ui import (
+    obtener_gestor_idioma,
+    resolver_idioma_efectivo,
+    tr,
+)
 from fdc_skema.interfaz.ventana_espacio_trabajo import (
     VentanaEspacioTrabajo,
     _TarjetaAsuntoDia,
@@ -125,6 +130,11 @@ def main() -> None:
         _asegurar(app.quitOnLastWindowClosed() is False, "quitOnLastWindowClosed no quedó en False.")
 
         ajustes = GestorAjustes(ruta_ajustes)
+        _asegurar(ajustes.idioma == "sistema", "El idioma por defecto debe ser 'sistema'.")
+        ajustes.idioma = "es"
+        gestor_idioma = obtener_gestor_idioma()
+        gestor_idioma.instalar_en_aplicacion(app)
+        gestor_idioma.establecer_idioma("es", emitir=False)
 
         # ------------------------------------------------------------------
         # Bloque 1: archivo .desktop y 5 modos de apariencia
@@ -1622,7 +1632,76 @@ def main() -> None:
             f"Calendario recortado al ancho mínimo: cols={anchos_min}, viewport={vista_cal.viewport().width()}",
         )
         print("OK [11/11]: Calendario sin recorte y todos los divisores (incl. gráficos) ajustables >= 6px.")
-        print("EXITO TOTAL: 11/11 bloques de la prueba UI offscreen aprobados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 12: Soporte Multi-Idioma (Automático / Español / English)
+        # ------------------------------------------------------------------
+        _asegurar(resolver_idioma_efectivo("sistema", "es_VE.UTF-8") == "es", "es_VE debe resolver a 'es'.")
+        _asegurar(resolver_idioma_efectivo("sistema", "en_US.UTF-8") == "en", "en_US debe resolver a 'en'.")
+        _asegurar(resolver_idioma_efectivo("sistema", "fr_FR.UTF-8") == "en", "fr_FR debe resolver a 'en'.")
+
+        dialogo_cfg.cargar_valores_actuales()
+        idx_en = dialogo_cfg.cmb_idioma.findData("en")
+        _asegurar(idx_en >= 0, "Falta la opción English ('en') en cmb_idioma.")
+        dialogo_cfg.cmb_idioma.setCurrentIndex(idx_en)
+        dialogo_cfg.guardar()
+        _procesar_eventos(app)
+        _asegurar(ajustes.idioma == "en", "ajustes.idioma no persistió 'en'.")
+        _asegurar(
+            widget.boton_hoy.text() == "Today"
+            and widget.boton_vista_dias.text() == "Days"
+            and widget.boton_vista_meses.text() == "Months"
+            and widget.boton_vista_anos.text() == "Years",
+            f"Widget no se tradujo al inglés: {(widget.boton_hoy.text(), widget.boton_vista_dias.text())}",
+        )
+        titulos_en = ventana.titulos_pestanas_superiores()
+        _asegurar(
+            ventana.windowTitle() == "FDC-SKEMA · Workspace"
+            and "Financial Summary" in titulos_en
+            and "Transactions" in titulos_en
+            and "Account Statements" in titulos_en
+            and "Debt Capacity" in titulos_en
+            and "Reports & Data" in titulos_en
+            and ventana.boton_plegar.text() == "Minimize (Esc)",
+            f"VentanaEspacioTrabajo no se tradujo completamente al inglés: {ventana.windowTitle()} / {titulos_en} / {ventana.boton_plegar.text()}",
+        )
+        _asegurar(
+            ventana.lienzo.etiqueta.text().startswith("Daily Sheet · "),
+            f"Etiqueta de cuaderno no traducida: {ventana.lienzo.etiqueta.text()}",
+        )
+        _asegurar(
+            tr("Gastos vs. Presupuesto", "en") == "Expenses vs. Budget"
+            and not ventana.vista_tablero.graficos.grab().isNull(),
+            "Traducción o renderizado de gráficos financieros en inglés falló.",
+        )
+        _asegurar(
+            dialogo_cfg.pestanas.tabText(0) == "General"
+            and dialogo_cfg.pestanas.tabText(2) == "Business"
+            and dialogo_cfg.pestanas.tabText(3) == "Appearance"
+            and dialogo_cfg.pestanas.tabText(4) == "Integration"
+            and dialogo_cfg.pestanas.tabText(5) == "Security",
+            "Las pestañas de DialogoConfiguracion no se tradujeron al inglés.",
+        )
+        # Verificar que los datos propios del usuario no se alteraron
+        ventana.cambiar_a_ambito("personal")
+        _asegurar(
+            ventana.insignia_identidad.lbl_nombre.text() == "Carlos Méndez",
+            "La traducción alteró el nombre del perfil del usuario.",
+        )
+        # Revertir en vivo a español
+        idx_es = dialogo_cfg.cmb_idioma.findData("es")
+        dialogo_cfg.cmb_idioma.setCurrentIndex(idx_es)
+        dialogo_cfg.guardar()
+        _procesar_eventos(app)
+        _asegurar(
+            widget.boton_hoy.text() == "Hoy"
+            and widget.boton_vista_dias.text() == "Días"
+            and "Resumen Financiero" in ventana.titulos_pestanas_superiores()
+            and ventana.boton_plegar.text() == "Replegar (Esc)",
+            "No se restauró correctamente el idioma español en vivo.",
+        )
+        print("OK [12/12]: Soporte Multi-Idioma (sistema, Español e English en vivo) validado.")
+        print("EXITO TOTAL: 12/12 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

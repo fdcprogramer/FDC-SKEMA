@@ -50,6 +50,7 @@ from fdc_skema.interfaz.temas import (
     PaletaAplicacion,
     construir_qss_widget_flotante,
 )
+from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
 from fdc_skema.nucleo.rutas_sistema import obtener_ruta_socket_ipc
@@ -394,6 +395,7 @@ class WidgetCalendarioEscritorio(QWidget):
         self._aplicar_estilo_flotante()
         if self.gestor_temas is not None:
             self.gestor_temas.tema_cambiado.connect(self._aplicar_estilo_flotante)
+        obtener_gestor_idioma().idioma_cambiado.connect(self.refrescar)
 
         self.resize(self.gestor_ajustes.ancho_widget, self.gestor_ajustes.alto_widget)
         if (
@@ -925,6 +927,7 @@ class WidgetCalendarioEscritorio(QWidget):
             self.etiqueta_mes.setText(str(self._anio_visible))
         else:
             self.etiqueta_mes.setText(f"{self._anio_base_decada} – {self._anio_base_decada + 11}")
+        obtener_gestor_idioma().aplicar_a_widget(self.etiqueta_mes)
 
     def _navegar_anterior(self) -> None:
         if self._vista_actual == "dias":
@@ -969,6 +972,7 @@ class WidgetCalendarioEscritorio(QWidget):
         self._actualizar_resumen_dia()
         if self.panel_itinerario.isVisible():
             self._cargar_itinerario_dia()
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     def _al_elegir_mes(self, mes: int) -> None:
         self._mes_visible = mes
@@ -1143,6 +1147,7 @@ class WidgetCalendarioEscritorio(QWidget):
             self._bloqueando_geometria = False
 
         self._cargar_itinerario_dia()
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     def _cargar_itinerario_dia(self) -> None:
         self.etiqueta_itinerario.setText(f"Itinerario · {self._fecha_activa_obj.strftime('%d/%m/%Y')}")
@@ -1194,6 +1199,7 @@ class WidgetCalendarioEscritorio(QWidget):
             self.diseno_horario.addWidget(bloque)
 
         self.diseno_horario.addStretch(1)
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     def _construir_item_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> QWidget:
         texto_btn = "✓ Liquidar" if comp.origen == "movimiento_pendiente" else "✓ Listo"
@@ -1548,7 +1554,7 @@ class WidgetCalendarioEscritorio(QWidget):
     for (let i = 0; i < pila.length; i++) {{
         const w = pila[i];
         const titulo = String(w.caption || "");
-        if (w.pid === pidObjetivo && titulo.indexOf("Espacio de trabajo") !== -1) {{
+        if (w.pid === pidObjetivo && (titulo.indexOf("Espacio de trabajo") !== -1 || titulo.indexOf("Workspace") !== -1)) {{
             w.minimized = false;
             w.keepBelow = false;
             w.keepAbove = false;
@@ -1578,7 +1584,7 @@ class WidgetCalendarioEscritorio(QWidget):
         const titulo = String(w.caption || "");
         if (w.pid === pidObjetivo && titulo === "FDC-SKEMA") {{
             widget = w;
-        }} else if (w.pid === pidObjetivo && titulo.indexOf("Espacio de trabajo") !== -1) {{
+        }} else if (w.pid === pidObjetivo && (titulo.indexOf("Espacio de trabajo") !== -1 || titulo.indexOf("Workspace") !== -1)) {{
             espacio = w;
         }} else if (w.normalWindow && !w.minimized && w.pid !== pidObjetivo) {{
             respaldoActiva = w;
@@ -1968,6 +1974,7 @@ class WidgetCalendarioEscritorio(QWidget):
         self._actualizar_resumen_dia()
         if self.panel_itinerario.isVisible():
             self._cargar_itinerario_dia()
+        obtener_gestor_idioma().aplicar_a_widget(self)
 
     # ------------------------------------------------------------------
     # Persistencia de geometría y arrastre Wayland / X11
