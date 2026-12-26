@@ -19,7 +19,18 @@ from PySide6.QtWidgets import (
     QTableWidget,
 )
 
-from fdc_skema.nucleo.base_datos import convertir_a_decimal
+from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
+
+_DECIMALES_MONTO_UI: int = 2
+
+
+def establecer_decimales_monto_ui(decimales: int) -> None:
+    global _DECIMALES_MONTO_UI
+    _DECIMALES_MONTO_UI = max(0, min(6, int(decimales)))
+
+
+def obtener_decimales_monto_ui() -> int:
+    return _DECIMALES_MONTO_UI
 
 DIAS_SEMANA_ES = (
     "lun",
@@ -178,11 +189,11 @@ OPCIONES_NATURALEZA = (
 def formatear_dinero(
     valor: str | int | Decimal | None,
     simbolo_o_codigo: str = "",
+    decimales: int | None = None,
 ) -> str:
-    """Devuelve el importe en formato español con el símbolo o código indicado."""
-    importe = convertir_a_decimal(valor)
-    texto = f"{importe:,.2f}"
-    texto = texto.replace(",", "X").replace(".", ",").replace("X", ".")
+    """Devuelve el importe en formato español (1.000.000,00) con el símbolo indicado."""
+    precision = _DECIMALES_MONTO_UI if decimales is None else max(0, min(6, int(decimales)))
+    texto = formatear_monto_contable(valor, precision)
     prefijo = str(simbolo_o_codigo or "").strip()
     if not prefijo:
         return texto
@@ -193,12 +204,13 @@ def formatear_dinero_mapa(
     valor: str | int | Decimal | None,
     codigo_moneda: str,
     mapa_monedas: dict[str, dict[str, object]],
+    decimales: int | None = None,
 ) -> str:
     """Formatea usando el símbolo libre definido por el usuario en la tabla monedas."""
     codigo = str(codigo_moneda or "").strip().upper()
     datos = mapa_monedas.get(codigo, {})
     simbolo = str(datos.get("simbolo") or codigo)
-    return formatear_dinero(valor, simbolo)
+    return formatear_dinero(valor, simbolo, decimales=decimales)
 
 
 def fecha_actual_iso() -> str:

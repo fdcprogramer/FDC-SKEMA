@@ -49,7 +49,8 @@ Las reglas permanentes viven en [AGENTS.md](../AGENTS.md):
 | `vistas/_ayudantes.py` | Formateo monetario con símbolos libres y creación de divisores persistentes. |
 | `vistas/vista_tablero.py` | Resumen financiero con métricas, gráficos, saldos reales y alertas. |
 | `vistas/vista_movimientos.py` | Libro diario, transferencias multimoneda, filtros, abonos parciales y liquidación. |
-| `vistas/vista_cuentas_categorias.py` | Monedas libres, cuentas, impuestos, categorías, presupuestos y vencimientos fijos. |
+| `vistas/vista_cuentas_categorias.py` | Monedas libres, catálogo mundial, cuentas, impuestos, categorías con divisa y recurrencias reales. |
+| `vistas/vista_estados_cuenta.py` | Estado de cuenta individual con saldo corrido, conciliación bancaria, plantilla/importación/exportación CSV por cuenta y PDF. |
 | `vistas/vista_operaciones.py` | Directorio de contactos e inventario dual (productos y materiales). |
 | `vistas/vista_patrimonio_deudas.py` | Metas de ahorro, activos/pasivos, patrimonio neto y comparador de deudas en 3 estrategias. |
 | `vistas/vista_capacidad_endeudamiento.py` | Simulador bancario de capacidad de endeudamiento (`DTI` Personal / `DSCR` Negocio). |
@@ -99,8 +100,8 @@ El script reproducible [`empaquetado/construir_paquetes.sh`](../empaquetado/cons
 
 1. **Rueda limpia y sdist:** `uv build --wheel --sdist --out-dir dist`.
 2. **Runtime Python 3.13 autocontenido y podado:** copia la instalación base de Python 3.13 + únicamente `PySide6`, `shiboken6`, `cryptography`, `cffi`, `pycparser`, `segno` y `fdc_skema`. Calcula con `readelf -d` la **clausura transitiva exacta `DT_NEEDED`** en `PySide6/Qt/lib` para eliminar `WebEngine`, `FFmpeg`, `3D`, `Designer`, `QML` y herramientas de desarrollo sin perder ninguna biblioteca requerida en Wayland, X11, PDF, TLS o SVG.
-3. **`.deb` (`dist/fdc-skema_0.1.0_amd64.deb`):** instala en `/opt/fdc-skema/runtime/`, expone `/usr/bin/fdc-skema`, entrada `.desktop`, iconos SVG/PNG (`hicolor`) y metadatos AppStream. Desinstalar con `apt remove` conserva intactos los datos del usuario.
-4. **`.AppImage` Tipo 2 (`dist/FDC-SKEMA-0.1.0-x86_64.AppImage`):** utiliza `empaquetado/runtime_appimage.c` (ELF64 puro compilado solo contra `libc`, firma `AI\x02` en bytes `8..10` y SquashFS XZ en offset `65536`). Monta vía `squashfuse` si está disponible o extrae automáticamente en caché XDG con `unsquashfs`, funcionando sin `libfuse2`.
+3. **`.deb` (`dist/fdc-skema_0.1.1_amd64.deb`):** instala en `/opt/fdc-skema/runtime/`, expone `/usr/bin/fdc-skema`, entrada `.desktop`, iconos SVG/PNG (`hicolor`) y metadatos AppStream. Desinstalar o actualizar conserva intactos los datos del usuario.
+4. **`.AppImage` Tipo 2 (`dist/FDC-SKEMA-0.1.1-x86_64.AppImage`):** utiliza `empaquetado/runtime_appimage.c` (ELF64 puro compilado solo contra `libc`, firma `AI\x02` en bytes `8..10` y SquashFS XZ en offset `65536`). Monta vía `squashfuse` si está disponible o extrae automáticamente en caché XDG con `unsquashfs`, funcionando sin `libfuse2`.
 5. **`.tar.gz` portable y `SHA256SUMS.txt`:** empaqueta el mismo runtime relocalizable para usuarios que prefieran extracción manual.
 
 ---

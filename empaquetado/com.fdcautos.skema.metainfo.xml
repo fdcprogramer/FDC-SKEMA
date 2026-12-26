@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.1.1" date="2026-12-26">
+      <description>
+        <p>Estados de cuenta individuales con conciliación bancaria y CSV, perfiles Personal/Negocio con foto/logo en cabecera y PDF, catálogo mundial de monedas, visor superior de 3 divisas, campos contables con formato español, recurrencias reales, edición explícita, engranaje en Espacio de Trabajo y blindaje de actualizaciones sin pérdida de datos.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-26">
       <description>
         <p>Primera versión distribuible para Linux con paquetes .deb, .AppImage y .tar.gz.</p>

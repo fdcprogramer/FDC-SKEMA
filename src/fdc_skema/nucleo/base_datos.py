@@ -23,6 +23,8 @@ DOS_DECIMALES = Decimal("0.01")
 SEIS_DECIMALES = Decimal("0.000001")
 FIRMA_SQLITE = b"SQLite format 3\x00"
 CLAVE_MONEDAS_SEMBRADAS = "monedas_sembradas"
+CLAVE_VERSION_ESQUEMA = "version_esquema"
+VERSION_ESQUEMA_ACTUAL = "3"
 CLAVE_SECRETO_TOTP = "totp_secreto"
 CLAVE_TOTP_HABILITADO = "totp_habilitado"
 PALABRAS_DDL = ("CREATE", "ALTER", "DROP", "VACUUM", "REINDEX")
@@ -62,6 +64,73 @@ def _normalizar_numero_texto(valor: str) -> str:
     if limpio.count(".") > 1:
         return limpio.replace(".", "")
     return limpio
+
+
+def cuantizador_decimales(decimales: int = 2) -> Decimal:
+    cantidad = max(0, min(6, int(decimales)))
+    if cantidad == 0:
+        return Decimal("1")
+    return Decimal(f"0.{'0' * (cantidad - 1)}1")
+
+
+def convertir_a_decimal_precision(
+    valor: str | int | Decimal | None,
+    decimales: int = 2,
+) -> Decimal:
+    cuantizador = cuantizador_decimales(decimales)
+    if valor is None or valor == "":
+        return Decimal("0").quantize(cuantizador, rounding=ROUND_HALF_UP)
+    if isinstance(valor, Decimal):
+        return valor.quantize(cuantizador, rounding=ROUND_HALF_UP)
+    if isinstance(valor, int):
+        return Decimal(valor).quantize(cuantizador, rounding=ROUND_HALF_UP)
+    try:
+        normalizado = _normalizar_numero_texto(str(valor))
+        return Decimal(normalizado).quantize(cuantizador, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return Decimal("0").quantize(cuantizador, rounding=ROUND_HALF_UP)
+
+
+def parsear_monto_es(texto: str, decimales: int = 2) -> Decimal:
+    """Interpreta un monto en formato español ('.' miles, ',' decimal) con precisión Decimal."""
+    cuantizador = cuantizador_decimales(decimales)
+    limpio = str(texto or "").strip().replace(" ", "")
+    if not limpio:
+        return Decimal("0").quantize(cuantizador, rounding=ROUND_HALF_UP)
+    signo = ""
+    if limpio[0] in ("-", "+"):
+        signo = "-" if limpio[0] == "-" else ""
+        limpio = limpio[1:]
+    limpio = limpio.replace(".", "").replace(",", ".")
+    try:
+        return Decimal(f"{signo}{limpio}").quantize(cuantizador, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return Decimal("0").quantize(cuantizador, rounding=ROUND_HALF_UP)
+
+
+def formatear_monto_contable(
+    valor: str | int | Decimal | None,
+    decimales: int = 2,
+) -> str:
+    """Formatea un importe como '1.000.000,00' según la cantidad de decimales configurada."""
+    cantidad = max(0, min(6, int(decimales)))
+    numero = convertir_a_decimal_precision(valor, cantidad)
+    texto_plano = format(numero, f".{cantidad}f")
+    negativo = texto_plano.startswith("-")
+    if negativo:
+        texto_plano = texto_plano[1:]
+    entero, _sep, fraccion = texto_plano.partition(".")
+    grupos: list[str] = []
+    while len(entero) > 3:
+        grupos.append(entero[-3:])
+        entero = entero[:-3]
+    if entero:
+        grupos.append(entero)
+    entero_formateado = ".".join(reversed(grupos))
+    prefijo = "-" if negativo and (entero_formateado != "0" or any(c != "0" for c in fraccion)) else ""
+    if cantidad == 0:
+        return f"{prefijo}{entero_formateado}"
+    return f"{prefijo}{entero_formateado},{fraccion}"
 
 
 def convertir_a_decimal(valor: str | int | Decimal | None) -> Decimal:
@@ -144,6 +213,9 @@ CREATE TABLE IF NOT EXISTS categorias (
     grupo_presupuesto TEXT NOT NULL DEFAULT 'necesidad',
     presupuesto_mensual TEXT NOT NULL DEFAULT '0.00',
     dia_vencimiento INTEGER,
+    codigo_moneda TEXT NOT NULL DEFAULT 'USD',
+    frecuencia_recurrencia TEXT NOT NULL DEFAULT 'ninguna',
+    mes_recurrencia INTEGER,
     UNIQUE(nombre, ambito, flujo)
 );
 
@@ -201,6 +273,8 @@ CREATE TABLE IF NOT EXISTS movimientos (
     cuotas_totales INTEGER,
     descripcion TEXT DEFAULT '',
     etiqueta TEXT DEFAULT '',
+    conciliado INTEGER NOT NULL DEFAULT 0,
+    fecha_conciliacion TEXT DEFAULT '',
     huella_importacion TEXT UNIQUE,
     FOREIGN KEY (id_categoria) REFERENCES categorias(id),
     FOREIGN KEY (id_cuenta_origen) REFERENCES cuentas(id),
@@ -436,13 +510,105 @@ class GestorBaseDatos:
         return _SesionConexionSQLite(self, conexion, es_memoria=False)
 
     def inicializar_esquema(self) -> None:
+        respaldar = False
+        if self.ruta_bd.exists() and not self.tiene_boveda and self.ruta_bd.stat().st_size > 0:
+            with self.conectar() as conexion_rev:
+                tenia_datos, version = self._obtener_version_esquema_actual(conexion_rev)
+                respaldar = tenia_datos and version != VERSION_ESQUEMA_ACTUAL
+        if respaldar:
+            self._respaldar_antes_de_migracion(es_boveda=False)
         with self.conectar() as conexion:
             conexion.executescript(DEFINICION_TABLAS_SQL)
             self._migrar_esquema_legacy(conexion)
             self._cargar_monedas_si_vacias(conexion)
+            self._registrar_version_esquema(conexion)
+
+    @staticmethod
+    def _obtener_version_esquema_actual(
+        conexion: sqlite3.Connection | _SesionConexionSQLite,
+    ) -> tuple[bool, str]:
+        tablas = {
+            str(fila[0])
+            for fila in conexion.execute(
+                """
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name IN ('monedas', 'cuentas', 'configuracion_segura');
+                """
+            ).fetchall()
+        }
+        if not tablas:
+            return False, ""
+        if "configuracion_segura" not in tablas:
+            return True, "1"
+        fila = conexion.execute(
+            "SELECT valor FROM configuracion_segura WHERE clave = ?;",
+            (CLAVE_VERSION_ESQUEMA,),
+        ).fetchone()
+        if fila is None or not str(fila[0]).strip():
+            return True, "1"
+        return True, str(fila[0]).strip()
+
+    @staticmethod
+    def _registrar_version_esquema(
+        conexion: sqlite3.Connection | _SesionConexionSQLite,
+    ) -> None:
+        conexion.execute(
+            """
+            INSERT INTO configuracion_segura (clave, valor)
+            VALUES (?, ?)
+            ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor;
+            """,
+            (CLAVE_VERSION_ESQUEMA, VERSION_ESQUEMA_ACTUAL),
+        )
+
+    def _respaldar_antes_de_migracion(self, es_boveda: bool) -> Path | None:
+        carpeta = self.ruta_bd.parent / "respaldos_actualizacion"
+        carpeta.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(carpeta, 0o700)
+        except OSError:
+            pass
+        marca = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        destino: Path | None = None
+        if es_boveda:
+            if not self.ruta_boveda.exists():
+                return None
+            destino = carpeta / f"respaldo_previo_v{VERSION_ESQUEMA_ACTUAL}_{marca}.boveda"
+            self._escritura_atomica(destino, self.ruta_boveda.read_bytes())
+        elif self.ruta_bd.exists() and self.ruta_bd.stat().st_size > 0:
+            destino = carpeta / f"respaldo_previo_v{VERSION_ESQUEMA_ACTUAL}_{marca}.sqlite3"
+            origen = sqlite3.connect(self.ruta_bd, timeout=5)
+            copia = sqlite3.connect(destino, timeout=5)
+            try:
+                origen.backup(copia)
+                copia.commit()
+            finally:
+                copia.close()
+                origen.close()
+            try:
+                os.chmod(destino, 0o600)
+            except OSError:
+                pass
+        if destino is not None:
+            respaldos = sorted(
+                (p for p in carpeta.iterdir() if p.is_file() and p.name.startswith("respaldo_previo_")),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for antiguo in respaldos[5:]:
+                try:
+                    antiguo.unlink()
+                except OSError:
+                    pass
+        return destino
 
     def _migrar_esquema_legacy(self, conexion: sqlite3.Connection | _SesionConexionSQLite) -> None:
         columnas_por_tabla: dict[str, tuple[tuple[str, str], ...]] = {
+            "categorias": (
+                ("codigo_moneda", "TEXT NOT NULL DEFAULT 'USD'"),
+                ("frecuencia_recurrencia", "TEXT NOT NULL DEFAULT 'ninguna'"),
+                ("mes_recurrencia", "INTEGER"),
+            ),
             "contactos": (
                 ("ambito", "TEXT NOT NULL DEFAULT 'negocio'"),
             ),
@@ -457,6 +623,8 @@ class GestorBaseDatos:
                 ("porcentaje_descuento", "TEXT NOT NULL DEFAULT '0.00'"),
                 ("medio_pago", "TEXT DEFAULT ''"),
                 ("referencia", "TEXT DEFAULT ''"),
+                ("conciliado", "INTEGER NOT NULL DEFAULT 0"),
+                ("fecha_conciliacion", "TEXT DEFAULT ''"),
             ),
             "metas_ahorro": (
                 ("ambito", "TEXT NOT NULL DEFAULT 'personal'"),
@@ -484,6 +652,15 @@ class GestorBaseDatos:
         for tabla, columnas in columnas_por_tabla.items():
             for nombre_columna, definicion in columnas:
                 self._agregar_columna_si_falta(conexion, tabla, nombre_columna, definicion)
+        conexion.execute(
+            """
+            UPDATE categorias
+            SET frecuencia_recurrencia = 'mensual'
+            WHERE dia_vencimiento IS NOT NULL
+              AND dia_vencimiento > 0
+              AND (frecuencia_recurrencia = '' OR frecuencia_recurrencia = 'ninguna');
+            """
+        )
 
     @staticmethod
     def _obtener_columnas_tabla(
@@ -597,10 +774,14 @@ class GestorBaseDatos:
         conexion_memoria = sqlite3.connect(":memory:")
         self._configurar_conexion(conexion_memoria, memoria=True)
         conexion_memoria.deserialize(bytes_bd)
+        tenia_datos, version_previa = self._obtener_version_esquema_actual(conexion_memoria)
+        if tenia_datos and version_previa != VERSION_ESQUEMA_ACTUAL:
+            self._respaldar_antes_de_migracion(es_boveda=True)
         cambios_previos = conexion_memoria.total_changes
         conexion_memoria.executescript(DEFINICION_TABLAS_SQL)
         self._migrar_esquema_legacy(conexion_memoria)
         self._cargar_monedas_si_vacias(conexion_memoria)
+        self._registrar_version_esquema(conexion_memoria)
         conexion_memoria.commit()
 
         self._conexion_memoria = conexion_memoria
@@ -621,6 +802,7 @@ class GestorBaseDatos:
             self._configurar_conexion(conexion_tmp, memoria=True)
             conexion_tmp.executescript(DEFINICION_TABLAS_SQL)
             self._cargar_monedas_si_vacias(conexion_tmp)
+            self._registrar_version_esquema(conexion_tmp)
             conexion_tmp.commit()
             datos = bytes(conexion_tmp.serialize())
         finally:
@@ -925,7 +1107,11 @@ __all__ = [
     "SEIS_DECIMALES",
     "TABLAS_ESQUEMA",
     "convertir_a_decimal",
+    "convertir_a_decimal_precision",
     "convertir_tasa_decimal",
+    "cuantizador_decimales",
+    "formatear_monto_contable",
     "formatear_tasa_moneda",
     "formatear_texto_moneda",
+    "parsear_monto_es",
 ]

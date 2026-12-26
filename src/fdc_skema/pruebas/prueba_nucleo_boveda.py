@@ -9,13 +9,14 @@ import re
 import shutil
 import sqlite3
 import stat
+import tempfile
 import threading
 import urllib.parse
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QImage
 
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
@@ -23,7 +24,14 @@ from fdc_skema.nucleo.base_datos import (
     GestorBaseDatos,
     convertir_a_decimal,
     convertir_tasa_decimal,
+    formatear_monto_contable,
     formatear_tasa_moneda,
+    parsear_monto_es,
+)
+from fdc_skema.nucleo.catalogo_monedas import (
+    describir_recurrencia_categoria,
+    listar_catalogo_monedas,
+    listar_plantillas_categorias,
 )
 from fdc_skema.nucleo.compuerta_red import (
     CompuertaRed,
@@ -89,6 +97,14 @@ def _iniciar_servidor_local_pruebas(
             ruta = urllib.parse.urlparse(self.path).path
             if ruta == "/tasas":
                 self._responder_json({"rates": {"EUR": 0.9, "VES": 40}})
+                return
+            if ruta == "/portal-global":
+                self._responder_json(
+                    {"date": "2026-12-26", "usd": {"ves": 50.0, "usdt": 1.0, "eur": 0.90}}
+                )
+                return
+            if ruta == "/portal-bcv":
+                self._responder_json({"fuente": "oficial", "promedio": 52.50})
                 return
             if ruta == f"/PublicHolidays/{anio_festivo}/VE":
                 self._responder_json(
@@ -190,6 +206,15 @@ def _bloque_rutas_y_ajustes(base_tmp: Path) -> GestorAjustes:
     ajustes.moneda_personal = "clp"
     _asegurar(ajustes.moneda_personal == "CLP", "Moneda libre en ajustes no se normalizó.")
     ajustes.moneda_personal = "USD"
+    ajustes.decimales_monto = 4
+    _asegurar(ajustes.decimales_monto == 4, "decimales_monto no persistió.")
+    ajustes.decimales_monto = 2
+    ajustes.portal_tasas = "bcv_venezuela"
+    _asegurar(ajustes.portal_tasas == "bcv_venezuela", "portal_tasas no persistió.")
+    ajustes.monedas_visor_superior = ["eur", "usd", "ves"]
+    _asegurar(ajustes.monedas_visor_superior == ["EUR", "USD", "VES"], "monedas_visor_superior falló.")
+    ajustes.cache_tasas_mundiales = {"VES": "50.00", "EUR": "0.90"}
+    _asegurar(ajustes.cache_tasas_mundiales["VES"] == "50.00", "cache_tasas_mundiales falló.")
     print("OK [2/9]: proceso endurecido, rutas XDG 0700 y GestorAjustes atómico 0600.")
     return ajustes
 
@@ -320,6 +345,40 @@ def _bloque_monedas_libres(base_tmp: Path, sf: ServicioFinanzas) -> None:
     sf.eliminar_moneda("ORO")
     _asegurar("ORO" not in {str(m["codigo"]) for m in sf.listar_monedas()}, "No eliminó moneda libre sin uso.")
     _asegurar(sf.convertir_a_moneda_principal("10.00", "EUR") == Decimal("11.00"), "Conversión EUR->USD incorrecta.")
+    catalogo = listar_catalogo_monedas()
+    codigos_catalogo = {m.codigo for m in catalogo}
+    _asegurar(len(catalogo) >= 155, f"Catálogo mundial insuficiente: {len(catalogo)}.")
+    _asegurar({"VES", "USD", "USDT", "EUR", "BTC"} <= codigos_catalogo, "Faltan monedas clave en catálogo.")
+    _asegurar(len(listar_plantillas_categorias()) >= 10, "Plantillas de categorías insuficientes.")
+    _asegurar(formatear_monto_contable("1000000", 2) == "1.000.000,00", "Formato 1.000.000,00 falló.")
+    _asegurar(formatear_monto_contable("1000000", 0) == "1.000.000", "Formato 0 decimales falló.")
+    _asegurar(formatear_monto_contable("1000000", 4) == "1.000.000,0000", "Formato 4 decimales falló.")
+    _asegurar(parsear_monto_es("1.000.000,50", 2) == Decimal("1000000.50"), "parsear_monto_es falló.")
+    _asegurar(
+        sf.convertir_entre_monedas("10", "USD", "VES", cache_tasas_usd={"VES": "50.00"}, decimales=2)
+        == Decimal("500.00"),
+        "convertir_entre_monedas USD->VES con caché falló.",
+    )
+    _asegurar(
+        sf.convertir_entre_monedas("10", "EUR", "USD", decimales=2) == Decimal("11.00"),
+        "convertir_entre_monedas EUR->USD desde BD falló.",
+    )
+    _asegurar(
+        sf.convertir_entre_monedas("10", "EUR", "VES", cache_tasas_usd={"VES": "50.00"}, decimales=2)
+        == Decimal("550.00"),
+        "convertir_entre_monedas EUR->VES cruce mixto falló.",
+    )
+    sf.agregar_moneda("GBP", "Libra esterlina", "£", "1.25", es_principal=False)
+    id_cat_gbp = sf.agregar_categoria(
+        "Suscripción GBP", "gasto", "personal", "deseo", "20.00", codigo_moneda="GBP"
+    )
+    try:
+        sf.eliminar_moneda("GBP")
+        raise AssertionError("Permitió borrar GBP referenciada por una categoría.")
+    except ValueError:
+        pass
+    sf.eliminar_categoria(id_cat_gbp)
+    sf.eliminar_moneda("GBP")
 
     ruta_vacia = base_tmp / "sin_monedas.sqlite3"
     gb_vacia = GestorBaseDatos(ruta_vacia)
@@ -451,6 +510,30 @@ def _bloque_agenda_y_cuaderno(sa: ServicioAgenda, sf: ServicioFinanzas) -> None:
     hoy_iso = hoy.isoformat()
     ahora = datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
     sf.agregar_categoria("Internet hogar", "gasto", "personal", "necesidad", "45.00", dia_vencimiento=hoy.day)
+    sf.agregar_categoria(
+        "Hosting nube",
+        "gasto",
+        "personal",
+        "servicios_cloud",
+        "120.00",
+        dia_vencimiento=1,
+        codigo_moneda="VES",
+        frecuencia_recurrencia="quincenal",
+    )
+    sf.agregar_categoria(
+        "Mercado semanal",
+        "gasto",
+        "personal",
+        "alimentacion_libre",
+        "80.00",
+        dia_vencimiento=hoy.isoweekday(),
+        codigo_moneda="VES",
+        frecuencia_recurrencia="semanal",
+    )
+    _asegurar(
+        "Quincenal" in describir_recurrencia_categoria("quincenal", 1),
+        "Descripción quincenal inválida.",
+    )
     id_t = sa.agregar_evento("Revisar facturas", hoy_iso, "10:10", tipo_registro="tarea", ambito="negocio")
     sa.agregar_evento("Reunión semanal", hoy_iso, "15:00", hora_fin="16:00", tipo_registro="evento", ambito="negocio")
     sa.agregar_evento("Fecha patria", hoy_iso, tipo_registro="fecha", ambito="personal", es_festivo_regional=True)
@@ -463,6 +546,15 @@ def _bloque_agenda_y_cuaderno(sa: ServicioAgenda, sf: ServicioFinanzas) -> None:
     _asegurar(
         any(c.origen == "pago_fijo" and "Internet hogar" in c.concepto and c.codigo_moneda == "USD" for c in res_per.compromisos),
         "Falta pago fijo no pagado en resumen diario.",
+    )
+    _asegurar(
+        any(c.origen == "pago_fijo" and "Mercado semanal" in c.concepto and c.codigo_moneda == "VES" for c in res_per.compromisos),
+        "Falta pago semanal en VES en resumen diario.",
+    )
+    res_q = sa.obtener_resumen_dia(date(hoy.year, hoy.month, 15).isoformat(), ambito="personal")
+    _asegurar(
+        any(c.origen == "pago_fijo" and "Hosting nube" in c.concepto and c.codigo_moneda == "VES" for c in res_q.compromisos),
+        "Falta pago quincenal el día 15 en VES.",
     )
     _asegurar(
         all("Hogar" != c.concepto.removeprefix("Pago fijo: ") for c in res_per.compromisos if c.origen == "pago_fijo"),
@@ -557,6 +649,20 @@ def _bloque_red_ia_e_ipc(
 
         tasas = compuerta.obtener_tasas_remotas(f"{url_base}/tasas", timeout=2.0)
         _asegurar(tasas["VES"] == Decimal("40.000000"), "Lectura remota de tasas incorrecta.")
+        tasas_portal = compuerta.obtener_tasas_portal(
+            "bcv_venezuela",
+            urls_prueba={
+                "global_cripto": f"{url_base}/portal-global",
+                "bcv_venezuela": f"{url_base}/portal-bcv",
+            },
+            timeout=2.0,
+        )
+        _asegurar(
+            tasas_portal["VES"] == Decimal("52.500000")
+            and tasas_portal["EUR"] == Decimal("0.900000")
+            and tasas_portal["USDT"] == Decimal("1.000000"),
+            f"obtener_tasas_portal bcv_venezuela falló: {tasas_portal}",
+        )
         actualizadas = sf.actualizar_tasas_monedas(tasas, tasas_relativas_a_principal=True)
         _asegurar(actualizadas >= 2, "No actualizó tasas de monedas.")
         festivos_sync = sa.sincronizar_festivos_regionales(hoy.year, "VE", compuerta_red=compuerta)
@@ -630,11 +736,201 @@ def _bloque_red_ia_e_ipc(
     print("OK [9/9]: CompuertaRed (HTTP local), ServicioIA (3 interruptores + esquema) e IPC 0600 validados.")
 
 
+def _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp: Path) -> None:
+    # 1. Actualización sin pérdida desde esquema v0.1.0 (sin conciliado ni version_esquema)
+    dir_leg = base_tmp / "migracion_v010"
+    dir_leg.mkdir(parents=True, exist_ok=True)
+    ruta_leg = dir_leg / "usuario_v010.sqlite3"
+    conexion = sqlite3.connect(ruta_leg)
+    try:
+        conexion.executescript(
+            """
+            CREATE TABLE monedas (
+                codigo TEXT PRIMARY KEY,
+                nombre TEXT NOT NULL,
+                simbolo TEXT NOT NULL,
+                tasa_referencia TEXT NOT NULL DEFAULT '1.00',
+                es_principal INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE cuentas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                tipo TEXT NOT NULL,
+                ambito TEXT NOT NULL DEFAULT 'personal',
+                codigo_moneda TEXT NOT NULL DEFAULT 'USD',
+                saldo_inicial TEXT NOT NULL DEFAULT '0.00',
+                activa INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE categorias (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                flujo TEXT NOT NULL,
+                ambito TEXT NOT NULL DEFAULT 'personal',
+                grupo_presupuesto TEXT NOT NULL DEFAULT 'necesidad',
+                presupuesto_mensual TEXT NOT NULL DEFAULT '0.00',
+                dia_vencimiento INTEGER,
+                UNIQUE(nombre, ambito, flujo)
+            );
+            CREATE TABLE movimientos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha TEXT NOT NULL,
+                tipo TEXT NOT NULL,
+                ambito TEXT NOT NULL DEFAULT 'personal',
+                estado_pago TEXT NOT NULL DEFAULT 'pagado',
+                id_categoria INTEGER,
+                id_cuenta_origen INTEGER NOT NULL,
+                id_cuenta_destino INTEGER,
+                id_contacto INTEGER,
+                id_articulo_inventario INTEGER,
+                cantidad TEXT NOT NULL DEFAULT '1.00',
+                monto TEXT NOT NULL DEFAULT '0.00',
+                porcentaje_impuesto TEXT NOT NULL DEFAULT '0.00',
+                codigo_moneda TEXT NOT NULL DEFAULT 'USD',
+                tasa_cambio TEXT NOT NULL DEFAULT '1.00',
+                cuota_actual INTEGER,
+                cuotas_totales INTEGER,
+                descripcion TEXT DEFAULT '',
+                etiqueta TEXT DEFAULT '',
+                huella_importacion TEXT UNIQUE
+            );
+            INSERT INTO monedas VALUES ('USD', 'Dólar', '$', '1.00', 1);
+            INSERT INTO cuentas (nombre, tipo, ambito, codigo_moneda, saldo_inicial, activa)
+                VALUES ('Banco Legacy', 'banco', 'personal', 'USD', '1000.00', 1);
+            INSERT INTO categorias (nombre, flujo, ambito, grupo_presupuesto, presupuesto_mensual)
+                VALUES ('Ventas Legacy', 'ingreso', 'personal', 'operativo', '0.00');
+            INSERT INTO movimientos (fecha, tipo, ambito, estado_pago, id_categoria, id_cuenta_origen, monto, codigo_moneda, descripcion)
+                VALUES ('2026-11-15', 'ingreso', 'personal', 'pagado', 1, 1, '500.00', 'USD', 'Ingreso previo');
+            """
+        )
+        conexion.commit()
+    finally:
+        conexion.close()
+
+    bd_leg = GestorBaseDatos(ruta_leg, dir_leg / "usuario_v010.boveda")
+    bd_leg.inicializar_esquema()
+    respaldos_act = list((dir_leg / "respaldos_actualizacion").glob("respaldo_previo_*.sqlite3"))
+    _asegurar(bool(respaldos_act), "No se creó el respaldo automático previo a la migración de versión.")
+    sf_leg = ServicioFinanzas(bd_leg)
+    sa_leg = ServicioAgenda(bd_leg)
+    sarch_leg = ServicioArchivos(bd_leg, sf_leg, sa_leg)
+
+    id_cta = int(sf_leg.listar_cuentas(ambito="personal")[0]["id"])
+    _asegurar(
+        sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1500.00"),
+        "La migración desde v0.1.0 alteró el saldo existente del usuario.",
+    )
+
+    # 2. Estado de cuenta cronológico, conciliación y ajuste
+    hoy = date.today().isoformat()
+    id_mov_gasto = sf_leg.agregar_movimiento(
+        fecha=hoy,
+        tipo="gasto",
+        id_cuenta_origen=id_cta,
+        monto="200.00",
+        ambito="personal",
+        estado_pago="pagado",
+        codigo_moneda="USD",
+        descripcion="Compra oficina",
+    )
+    estado = sf_leg.obtener_estado_cuenta(id_cta, desde=f"{hoy[:7]}-01", hasta=f"{hoy[:7]}-31")
+    _asegurar(estado["saldo_apertura"] == Decimal("1500.00"), f"Saldo apertura incorrecto: {estado['saldo_apertura']}")
+    _asegurar(estado["total_egresos"] == Decimal("200.00"), f"Total egresos incorrecto: {estado['total_egresos']}")
+    _asegurar(
+        estado["saldo_final"] == sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1300.00"),
+        "El saldo corrido final no coincide con calcular_saldo_cuenta.",
+    )
+    sf_leg.cambiar_conciliacion_movimiento(id_mov_gasto, True)
+    estado_post_c = sf_leg.obtener_estado_cuenta(id_cta)
+    _asegurar(
+        estado_post_c["cantidad_conciliados"] == 1 and estado_post_c["cantidad_sin_conciliar"] == 1,
+        f"Conteo de conciliación inesperado: {estado_post_c}",
+    )
+    ids_pend = [int(l["id"]) for l in estado_post_c["lineas"] if not l["conciliado"]]
+    sf_leg.conciliar_movimientos_lote(ids_pend, True)
+    estado_cuadrado = sf_leg.obtener_estado_cuenta(id_cta)
+    _asegurar(
+        estado_cuadrado["saldo_conciliado"] == Decimal("1300.00"),
+        "Al conciliar en lote el saldo conciliado debe igualar el saldo final.",
+    )
+    id_aj = sf_leg.registrar_ajuste_conciliacion(id_cta, "-10.00")
+    _asegurar(
+        id_aj is not None and sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1290.00"),
+        "El ajuste de conciliación no actualizó el saldo correctamente.",
+    )
+
+    # 3. Plantilla CSV, importación flexible a una cuenta, exportación CSV y PDF con imagen de perfil
+    ruta_plantilla = dir_leg / "plantilla.csv"
+    sarch_leg.generar_plantilla_csv_cuenta(ruta_plantilla, id_cuenta=id_cta)
+    _asegurar(
+        ruta_plantilla.exists() and "fecha;tipo;monto" in ruta_plantilla.read_text(encoding="utf-8"),
+        "La plantilla CSV no tiene el encabezado esperado.",
+    )
+    ruta_extracto = dir_leg / "extracto.csv"
+    ruta_extracto.write_text(
+        "fecha;descripcion;monto;categoria;referencia;conciliado\n"
+        f"{hoy};Pago cliente ABC;300,00;Consultoria Libre;EXT-01;si\n"
+        f"26/12/2026;Comision bancaria;-15,50;Comisiones Banco;EXT-02;no\n",
+        encoding="utf-8",
+    )
+    res_imp = sarch_leg.importar_movimientos_desde_csv(
+        ruta_extracto,
+        id_cuenta_por_defecto=id_cta,
+        forzar_cuenta_destino=True,
+        crear_categorias_faltantes=True,
+    )
+    _asegurar(
+        res_imp["importados"] == 2 and res_imp["omitidos"] == 0,
+        f"Falló la importación CSV a cuenta individual: {res_imp}",
+    )
+    _asegurar(
+        sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1574.50"),
+        f"Saldo tras importación CSV inesperado: {sf_leg.calcular_saldo_cuenta(id_cta)}",
+    )
+    ruta_exp_csv = dir_leg / "estado_cuenta.csv"
+    filas_exp = sarch_leg.exportar_estado_cuenta_csv(ruta_exp_csv, id_cta)
+    _asegurar(
+        filas_exp == 5 and "saldo_corrido" in ruta_exp_csv.read_text(encoding="utf-8"),
+        "La exportación CSV del estado de cuenta falló.",
+    )
+
+    ruta_avatar = dir_leg / "avatar.png"
+    img = QImage(64, 64, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#0284C7"))
+    _asegurar(img.save(str(ruta_avatar), "PNG"), "No se pudo crear PNG temporal de prueba.")
+    ruta_pdf_ec = dir_leg / "estado_cuenta.pdf"
+    sarch_leg.exportar_estado_cuenta_pdf(
+        ruta_pdf_ec,
+        id_cta,
+        decimales=2,
+        datos_perfil={
+            "ambito": "personal",
+            "etiqueta_ambito": "Personal",
+            "nombre": "Ana Pérez",
+            "identificacion": "V-12345678",
+            "contacto": "ana@ejemplo.local",
+            "ruta_imagen": str(ruta_avatar),
+        },
+    )
+    _asegurar(
+        ruta_pdf_ec.exists() and ruta_pdf_ec.read_bytes()[:5] == b"%PDF-",
+        "El PDF de estado de cuenta con imagen de perfil no es válido.",
+    )
+
+    # 4. Migración posterior a bóveda cifrada conservando todos los movimientos y conciliaciones
+    bd_leg.migrar_a_boveda("ClaveMigracion#2026")
+    bd_leg.desbloquear_boveda("ClaveMigracion#2026")
+    try:
+        _asegurar(
+            sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1574.50"),
+            "Tras migrar a bóveda cifrada no se conservó el saldo exacto.",
+        )
+    finally:
+        bd_leg.bloquear_boveda()
+    print("OK [10/10]: Actualización v0.1.0 sin pérdida, estado de cuenta, conciliación, CSV y PDF con perfil.")
+
+
 def main() -> None:
-    base_tmp = Path("/tmp/fdc_skema_prueba_nucleo_boveda")
-    if base_tmp.exists():
-        shutil.rmtree(base_tmp)
-    base_tmp.mkdir(parents=True, exist_ok=True)
+    base_tmp = Path(tempfile.mkdtemp(prefix="fdc_skema_prueba_nucleo_"))
 
     entorno_previo = {
         clave: os.environ.get(clave)
@@ -666,6 +962,7 @@ def main() -> None:
         _bloque_agenda_y_cuaderno(sa, sf)
         _bloque_archivos_y_reportes(base_tmp, gestor_bd, sarch, sa, ids)
         _bloque_red_ia_e_ipc(base_tmp, gestor_bd, ajustes, sf, sa)
+        _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp)
         # Verificar purga segura con respaldo previo cifrado conservando 2FA TOTP
         secreto_purga = generar_secreto_totp()
         gestor_bd.activar_totp(secreto_purga)

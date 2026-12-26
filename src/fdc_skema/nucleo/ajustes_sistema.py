@@ -14,6 +14,15 @@ from fdc_skema.nucleo.rutas_sistema import obtener_ruta_ajustes
 TEMAS_VALIDOS = ("sistema", "claro", "oscuro", "alto_contraste", "personalizado")
 ETIQUETAS_AMBITO_VALIDAS = ("solo_personal", "solo_negocio", "personal_negocio")
 FRECUENCIAS_TASA_VALIDAS = ("manual", "15_min", "1_hora", "6_horas", "24_horas")
+PORTALES_TASAS_VALIDOS = (
+    "global_cripto",
+    "bcv_venezuela",
+    "paralelo_venezuela",
+    "open_er_api",
+    "bce_frankfurter",
+    "personalizado",
+)
+MONEDAS_VISOR_POR_DEFECTO = ("VES", "USD", "USDT", "EUR")
 
 COLORES_PERSONALIZADOS_BASE: dict[str, str] = {
     "acento": "#38BDF8",
@@ -27,6 +36,14 @@ VALORES_INICIALES: dict[str, Any] = {
     "filtro_ambito": "todo",
     "nombre_hogar": "Mi hogar",
     "etiqueta_ambito_negocio": "Negocio",
+    "perfil_personal_nombre": "",
+    "perfil_personal_identificacion": "",
+    "perfil_personal_contacto": "",
+    "perfil_personal_imagen": "",
+    "perfil_negocio_nombre": "",
+    "perfil_negocio_identificacion": "",
+    "perfil_negocio_contacto": "",
+    "perfil_negocio_imagen": "",
     "ambitos_activos": "personal_negocio",
     "modo_oculto": False,
     "mostrar_bandeja": True,
@@ -46,8 +63,13 @@ VALORES_INICIALES: dict[str, Any] = {
     "pos_x_widget": None,
     "pos_y_widget": None,
     "permiso_internet": False,
+    "portal_tasas": "global_cripto",
     "url_tasas": "",
     "frecuencia_tasas": "manual",
+    "monedas_visor_superior": ["VES", "USD", "USDT"],
+    "cache_tasas_mundiales": {},
+    "fecha_actualizacion_tasas": "",
+    "decimales_monto": 2,
     "url_motor_ia": "",
     "modelo_ia": "",
     "permiso_ia_analisis": False,
@@ -102,7 +124,32 @@ class GestorAjustes:
         if not isinstance(divisores_leidos, dict):
             datos["proporciones_divisores"] = {}
 
+        cache_leida = datos.get("cache_tasas_mundiales")
+        if not isinstance(cache_leida, dict):
+            datos["cache_tasas_mundiales"] = {}
+
+        datos["monedas_visor_superior"] = self._normalizar_visor_monedas(
+            datos.get("monedas_visor_superior")
+        )
+
         return datos
+
+    @staticmethod
+    def _normalizar_visor_monedas(valor: Any) -> list[str]:
+        resultado: list[str] = []
+        if isinstance(valor, (list, tuple)):
+            for elemento in valor:
+                codigo = str(elemento or "").strip().upper()
+                if codigo and codigo not in resultado:
+                    resultado.append(codigo)
+                if len(resultado) == 3:
+                    return resultado
+        for respaldo in MONEDAS_VISOR_POR_DEFECTO:
+            if respaldo not in resultado:
+                resultado.append(respaldo)
+            if len(resultado) == 3:
+                break
+        return resultado
 
     def guardar(self) -> None:
         self.ruta_ajustes.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -348,6 +395,94 @@ class GestorAjustes:
         self.guardar_valor("etiqueta_ambito_negocio", texto if texto in ("Negocio", "Empresa") else "Negocio")
 
     @property
+    def perfil_personal_nombre(self) -> str:
+        return str(self._datos.get("perfil_personal_nombre", "")).strip()
+
+    @perfil_personal_nombre.setter
+    def perfil_personal_nombre(self, valor: str) -> None:
+        self.guardar_valor("perfil_personal_nombre", str(valor or "").strip())
+
+    @property
+    def perfil_personal_identificacion(self) -> str:
+        return str(self._datos.get("perfil_personal_identificacion", "")).strip()
+
+    @perfil_personal_identificacion.setter
+    def perfil_personal_identificacion(self, valor: str) -> None:
+        self.guardar_valor("perfil_personal_identificacion", str(valor or "").strip())
+
+    @property
+    def perfil_personal_contacto(self) -> str:
+        return str(self._datos.get("perfil_personal_contacto", "")).strip()
+
+    @perfil_personal_contacto.setter
+    def perfil_personal_contacto(self, valor: str) -> None:
+        self.guardar_valor("perfil_personal_contacto", str(valor or "").strip())
+
+    @property
+    def perfil_personal_imagen(self) -> str:
+        return str(self._datos.get("perfil_personal_imagen", "")).strip()
+
+    @perfil_personal_imagen.setter
+    def perfil_personal_imagen(self, valor: str) -> None:
+        self.guardar_valor("perfil_personal_imagen", str(valor or "").strip())
+
+    @property
+    def perfil_negocio_nombre(self) -> str:
+        return str(self._datos.get("perfil_negocio_nombre", "")).strip()
+
+    @perfil_negocio_nombre.setter
+    def perfil_negocio_nombre(self, valor: str) -> None:
+        self.guardar_valor("perfil_negocio_nombre", str(valor or "").strip())
+
+    @property
+    def perfil_negocio_identificacion(self) -> str:
+        return str(self._datos.get("perfil_negocio_identificacion", "")).strip()
+
+    @perfil_negocio_identificacion.setter
+    def perfil_negocio_identificacion(self, valor: str) -> None:
+        self.guardar_valor("perfil_negocio_identificacion", str(valor or "").strip())
+
+    @property
+    def perfil_negocio_contacto(self) -> str:
+        return str(self._datos.get("perfil_negocio_contacto", "")).strip()
+
+    @perfil_negocio_contacto.setter
+    def perfil_negocio_contacto(self, valor: str) -> None:
+        self.guardar_valor("perfil_negocio_contacto", str(valor or "").strip())
+
+    @property
+    def perfil_negocio_imagen(self) -> str:
+        return str(self._datos.get("perfil_negocio_imagen", "")).strip()
+
+    @perfil_negocio_imagen.setter
+    def perfil_negocio_imagen(self, valor: str) -> None:
+        self.guardar_valor("perfil_negocio_imagen", str(valor or "").strip())
+
+    def obtener_datos_perfil(self, ambito: str | None) -> dict[str, str]:
+        es_negocio = str(ambito or "").strip().lower() == "negocio"
+        if es_negocio:
+            nombre_propio = self.perfil_negocio_nombre
+            return {
+                "ambito": "negocio",
+                "etiqueta_ambito": self.etiqueta_ambito_negocio,
+                "nombre": nombre_propio or self.etiqueta_ambito_negocio,
+                "nombre_propio": nombre_propio,
+                "identificacion": self.perfil_negocio_identificacion,
+                "contacto": self.perfil_negocio_contacto,
+                "ruta_imagen": self.perfil_negocio_imagen,
+            }
+        nombre_propio = self.perfil_personal_nombre
+        return {
+            "ambito": "personal",
+            "etiqueta_ambito": "Personal",
+            "nombre": nombre_propio or self.nombre_hogar,
+            "nombre_propio": nombre_propio,
+            "identificacion": self.perfil_personal_identificacion,
+            "contacto": self.perfil_personal_contacto,
+            "ruta_imagen": self.perfil_personal_imagen,
+        }
+
+    @property
     def ambitos_activos(self) -> str:
         valor = str(self._datos.get("ambitos_activos", "personal_negocio")).strip().lower()
         return valor if valor in ETIQUETAS_AMBITO_VALIDAS else "personal_negocio"
@@ -424,6 +559,67 @@ class GestorAjustes:
     @url_tasas.setter
     def url_tasas(self, valor: str) -> None:
         self.guardar_valor("url_tasas", str(valor).strip())
+
+    @property
+    def decimales_monto(self) -> int:
+        try:
+            valor = int(self._datos.get("decimales_monto", 2))
+        except (TypeError, ValueError):
+            valor = 2
+        return max(0, min(valor, 6))
+
+    @decimales_monto.setter
+    def decimales_monto(self, valor: int) -> None:
+        self.guardar_valor("decimales_monto", max(0, min(int(valor), 6)))
+
+    @property
+    def portal_tasas(self) -> str:
+        valor = str(self._datos.get("portal_tasas", "global_cripto")).strip().lower()
+        return valor if valor in PORTALES_TASAS_VALIDOS else "global_cripto"
+
+    @portal_tasas.setter
+    def portal_tasas(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor(
+            "portal_tasas",
+            limpio if limpio in PORTALES_TASAS_VALIDOS else "global_cripto",
+        )
+
+    @property
+    def monedas_visor_superior(self) -> list[str]:
+        return self._normalizar_visor_monedas(self._datos.get("monedas_visor_superior"))
+
+    @monedas_visor_superior.setter
+    def monedas_visor_superior(self, codigos: list[str] | tuple[str, ...]) -> None:
+        self.guardar_valor("monedas_visor_superior", self._normalizar_visor_monedas(codigos))
+
+    @property
+    def cache_tasas_mundiales(self) -> dict[str, str]:
+        crudo = self._datos.get("cache_tasas_mundiales")
+        if not isinstance(crudo, dict):
+            return {}
+        return {
+            str(clave).strip().upper(): str(valor).strip()
+            for clave, valor in crudo.items()
+            if str(clave).strip() and str(valor).strip()
+        }
+
+    @cache_tasas_mundiales.setter
+    def cache_tasas_mundiales(self, tasas: dict[str, object]) -> None:
+        limpio = {
+            str(clave).strip().upper(): str(valor).strip()
+            for clave, valor in tasas.items()
+            if str(clave).strip() and str(valor).strip()
+        }
+        self.guardar_valor("cache_tasas_mundiales", limpio)
+
+    @property
+    def fecha_actualizacion_tasas(self) -> str:
+        return str(self._datos.get("fecha_actualizacion_tasas", "")).strip()
+
+    @fecha_actualizacion_tasas.setter
+    def fecha_actualizacion_tasas(self, valor: str) -> None:
+        self.guardar_valor("fecha_actualizacion_tasas", str(valor).strip())
 
     @property
     def frecuencia_tasas(self) -> str:
@@ -544,6 +740,7 @@ __all__ = [
     "ETIQUETAS_AMBITO_VALIDAS",
     "FRECUENCIAS_TASA_VALIDAS",
     "GestorAjustes",
+    "PORTALES_TASAS_VALIDOS",
     "TEMAS_VALIDOS",
     "VALORES_INICIALES",
 ]

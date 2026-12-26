@@ -6,6 +6,8 @@ import os
 import shutil
 import sys
 import time
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QTimer, Qt
@@ -16,9 +18,16 @@ from fdc_skema.interfaz.dialogo_configuracion import DialogoConfiguracion
 from fdc_skema.interfaz.dialogo_desbloqueo import DialogoDesbloqueo
 from fdc_skema.interfaz.temas import GestorTemas
 from fdc_skema.interfaz.ventana_espacio_trabajo import VentanaEspacioTrabajo
+from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.interfaz.widget_calendario import WidgetCalendarioEscritorio
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
-from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, GestorBaseDatos
+from fdc_skema.nucleo.base_datos import (
+    ErrorBovedaBloqueada,
+    GestorBaseDatos,
+    SEIS_DECIMALES,
+    convertir_tasa_decimal,
+    formatear_tasa_moneda,
+)
 from fdc_skema.nucleo.compuerta_red import ErrorRedBloqueada, obtener_compuerta_red
 from fdc_skema.nucleo.gestor_atajos import (
     COMANDO_ABRIR_NEGOCIO,
@@ -39,7 +48,7 @@ from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.0"
+VERSION_APLICACION = "0.1.1"
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,
@@ -315,6 +324,7 @@ def main() -> None:
     aplicacion.setWindowIcon(icono)
 
     gestor_ajustes = GestorAjustes()
+    establecer_decimales_monto_ui(gestor_ajustes.decimales_monto)
     asegurar_desktop_file(
         gestor_ajustes.atajo_global_agenda,
         gestor_ajustes.atajo_traer_frente,
@@ -524,6 +534,7 @@ def main() -> None:
     gestor_atajos.ambito_negocio_solicitado.connect(lambda: abrir_ambito("negocio"))
 
     def aplicar_configuracion_viva() -> None:
+        establecer_decimales_monto_ui(gestor_ajustes.decimales_monto)
         compuerta.configurar(
             gestor_ajustes.permiso_internet,
             (not gestor_bd.tiene_boveda) or gestor_bd.boveda_desbloqueada,
@@ -553,18 +564,27 @@ def main() -> None:
             bandeja.hide()
         programar_temporizador_tasas()
 
+    def abrir_configuracion_seccion(seccion: str = "") -> None:
+        if not asegurar_desbloqueo():
+            return
+        if seccion:
+            dialogo_configuracion.abrir_en_seccion(seccion)
+        dialogo_configuracion.exec()
+
     dialogo_configuracion.configuracion_aplicada.connect(aplicar_configuracion_viva)
     dialogo_configuracion.datos_modificados.connect(
         lambda: (widget.refrescar(), ventana.refrescar_todo())
     )
     dialogo_configuracion.bloqueo_solicitado.connect(bloquear_boveda_activa)
-    widget.solicitar_configuracion.connect(dialogo_configuracion.exec)
+    widget.solicitar_configuracion.connect(lambda: abrir_configuracion_seccion(""))
     widget.solicitar_panel.connect(abrir_ambito)
     widget.dia_cambiado.connect(ventana.seleccionar_fecha_iso)
     widget.solicitar_repliegue.connect(replegar_aplicacion)
     widget.solicitar_frente.connect(traer_aplicacion_al_frente)
     widget.solicitar_fondo.connect(enviar_aplicacion_al_fondo)
     ventana.plegar_solicitado.connect(replegar_aplicacion)
+    ventana.solicitar_configuracion.connect(lambda: abrir_configuracion_seccion(""))
+    ventana.solicitar_configuracion_seccion.connect(abrir_configuracion_seccion)
     ventana.frente_solicitado.connect(traer_aplicacion_al_frente)
     ventana.fondo_solicitado.connect(enviar_aplicacion_al_fondo)
     ventana.cerrado_por_usuario.connect(restaurar_widget_tras_espacio)
@@ -605,11 +625,35 @@ def main() -> None:
     reloj_tasas = QTimer(aplicacion)
 
     def sincronizar_tasas_periodicas() -> None:
-        if not compuerta.habilitada or not gestor_ajustes.url_tasas:
+        if not compuerta.habilitada:
+            return
+        if gestor_ajustes.portal_tasas == "personalizado" and not gestor_ajustes.url_tasas:
             return
         try:
-            tasas = compuerta.obtener_tasas_remotas(gestor_ajustes.url_tasas)
-            ServicioFinanzas(gestor_bd).actualizar_tasas_monedas(tasas)
+            tasas_usd = compuerta.obtener_tasas_portal(
+                gestor_ajustes.portal_tasas,
+                url_personalizada=gestor_ajustes.url_tasas,
+                codigo_moneda_base="USD",
+            )
+            if not tasas_usd:
+                return
+            gestor_ajustes.cache_tasas_mundiales = {
+                cod: formatear_tasa_moneda(val) for cod, val in tasas_usd.items()
+            }
+            gestor_ajustes.fecha_actualizacion_tasas = datetime.now().strftime("%Y-%m-%d %H:%M")
+            servicio = ServicioFinanzas(gestor_bd)
+            principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
+            tasa_base = convertir_tasa_decimal(tasas_usd.get(principal, Decimal("1.000000")))
+            if principal != "USD" and tasa_base > Decimal("0.000000"):
+                tasas_relativas = {
+                    cod: (val / tasa_base).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
+                    for cod, val in tasas_usd.items()
+                    if val > Decimal("0.000000")
+                }
+                tasas_relativas[principal] = Decimal("1.000000")
+            else:
+                tasas_relativas = tasas_usd
+            servicio.actualizar_tasas_monedas(tasas_relativas, tasas_relativas_a_principal=True)
             ventana.refrescar_todo()
         except (ErrorRedBloqueada, ValueError, OSError):
             return
@@ -617,7 +661,11 @@ def main() -> None:
     def programar_temporizador_tasas() -> None:
         reloj_tasas.stop()
         intervalo = INTERVALOS_TASAS_MS.get(gestor_ajustes.frecuencia_tasas)
-        if intervalo and gestor_ajustes.permiso_internet and gestor_ajustes.url_tasas:
+        portal_listo = (
+            gestor_ajustes.portal_tasas != "personalizado"
+            or bool(gestor_ajustes.url_tasas)
+        )
+        if intervalo and gestor_ajustes.permiso_internet and portal_listo:
             reloj_tasas.setInterval(intervalo)
             reloj_tasas.start()
 

@@ -33,18 +33,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.identidad_perfil import WidgetIdentidadAmbito
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
+from fdc_skema.interfaz.componentes.panel_tasas_conversor import BarraVisorTasas
 from fdc_skema.interfaz.temas import GestorTemas, construir_qpalette, pintar_fondo_ventana
+from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.interfaz.widget_calendario import detectar_atajo_ambito_teclado
 from fdc_skema.interfaz.vistas.vista_capacidad_endeudamiento import VistaCapacidadEndeudamiento
 from fdc_skema.interfaz.vistas.vista_cuentas_categorias import VistaCuentasCategorias
+from fdc_skema.interfaz.vistas.vista_estados_cuenta import VistaEstadosCuenta
 from fdc_skema.interfaz.vistas.vista_movimientos import VistaMovimientos
 from fdc_skema.interfaz.vistas.vista_operaciones import VistaOperaciones
 from fdc_skema.interfaz.vistas.vista_patrimonio_deudas import VistaPatrimonioDeudas
 from fdc_skema.interfaz.vistas.vista_reportes_datos import VistaReportesDatos
 from fdc_skema.interfaz.vistas.vista_tablero import VistaTablero
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
-from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada
+from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_archivos import ServicioArchivos
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
@@ -120,6 +124,8 @@ class VentanaEspacioTrabajo(QWidget):
     frente_solicitado = Signal()
     fondo_solicitado = Signal()
     cerrado_por_usuario = Signal()
+    solicitar_configuracion = Signal()
+    solicitar_configuracion_seccion = Signal(str)
 
     def __init__(
         self,
@@ -167,14 +173,31 @@ class VentanaEspacioTrabajo(QWidget):
         self.boton_ambito_negocio.setCheckable(True)
         self.boton_ambito_negocio.setCursor(Qt.CursorShape.PointingHandCursor)
         self.boton_ambito_negocio.setToolTip(f"Cambiar a {self.etiqueta_negocio} (Ctrl+Alt+2)")
-        self.etiqueta_atajos_pestanas = QLabel("Ctrl+1…6")
+        self.insignia_identidad = WidgetIdentidadAmbito()
+        self.insignia_identidad.identidad_pulsada.connect(self._al_pulsar_identidad)
+        self.etiqueta_atajos_pestanas = QLabel("Ctrl+1…7")
         self.etiqueta_atajos_pestanas.setStyleSheet("font-size: 11px;")
+        ajustes_visor = self.gestor_ajustes if self.gestor_ajustes is not None else GestorAjustes()
+        self.visor_tasas = BarraVisorTasas(
+            self.servicio_finanzas,
+            ajustes_visor,
+            gestor_temas=self.gestor_temas,
+        )
+        self.visor_tasas.visor_pulsado.connect(self._abrir_panel_tasas)
+        self.visor_tasas.tasas_actualizadas.connect(self.refrescar_todo)
+        self.boton_configuracion = QPushButton("⚙")
+        self.boton_configuracion.setToolTip("Abrir Configuración")
+        self.boton_configuracion.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.boton_configuracion.clicked.connect(self.solicitar_configuracion.emit)
         self.boton_plegar = QPushButton("Replegar (Esc)")
 
         cabecera.addWidget(self.boton_ambito_personal)
         cabecera.addWidget(self.boton_ambito_negocio)
+        cabecera.addWidget(self.insignia_identidad)
         cabecera.addStretch(1)
+        cabecera.addWidget(self.visor_tasas)
         cabecera.addWidget(self.etiqueta_atajos_pestanas)
+        cabecera.addWidget(self.boton_configuracion)
         cabecera.addWidget(self.boton_plegar)
         diseno_izq.addLayout(cabecera)
 
@@ -220,6 +243,11 @@ class VentanaEspacioTrabajo(QWidget):
             self.servicio_finanzas,
             gestor_ajustes=self.gestor_ajustes,
         )
+        self.vista_estados_cuenta = VistaEstadosCuenta(
+            self.servicio_finanzas,
+            self.servicio_archivos,
+            gestor_ajustes=self.gestor_ajustes,
+        )
         for vista in (
             self.vista_tablero,
             self.vista_movimientos,
@@ -228,6 +256,7 @@ class VentanaEspacioTrabajo(QWidget):
             self.vista_patrimonio,
             self.vista_reportes,
             self.vista_endeudamiento,
+            self.vista_estados_cuenta,
         ):
             self.pila_vistas.addWidget(vista)
             vista.cambio_registrado.connect(self.refrescar_todo)
@@ -279,7 +308,7 @@ class VentanaEspacioTrabajo(QWidget):
 
         self._atajos_pestanas: list[QAction] = []
         mods_ctrl_num = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier
-        for numero in range(1, 9):
+        for numero in range(1, 10):
             accion = QAction(self)
             tecla_num = getattr(Qt.Key, f"Key_{numero}")
             accion.setShortcuts(
@@ -408,6 +437,7 @@ class VentanaEspacioTrabajo(QWidget):
         formato_cabecera.setBackground(color_fondo_cabecera)
         self.calendario_navegador.setHeaderTextFormat(formato_cabecera)
         self.calendario_navegador.updateCells()
+        self._actualizar_insignia_identidad()
         self.update()
 
     def paintEvent(self, evento) -> None:  # noqa: N802
@@ -472,6 +502,7 @@ class VentanaEspacioTrabajo(QWidget):
                 ("Resumen Financiero", (0, "")),
                 ("Movimientos", (1, "")),
                 ("Cuentas y Presupuestos", (2, "")),
+                ("Estados de Cuenta", (7, "")),
                 ("Metas, Deudas y Patrimonio", (4, "")),
                 ("Capacidad de Endeudamiento", (6, "")),
                 ("Reportes y Datos", (5, "")),
@@ -481,6 +512,7 @@ class VentanaEspacioTrabajo(QWidget):
                 ("Resumen Financiero", (0, "")),
                 ("Movimientos y Operación", (1, "")),
                 ("Cuentas e Impuestos", (2, "")),
+                ("Estados de Cuenta", (7, "")),
                 ("Contactos e Inventario", (3, "")),
                 ("Obligaciones y Patrimonio", (4, "")),
                 ("Capacidad de Endeudamiento", (6, "")),
@@ -525,8 +557,27 @@ class VentanaEspacioTrabajo(QWidget):
         self.boton_ambito_personal.setChecked(self.ambito_activo == "personal")
         self.boton_ambito_negocio.setChecked(self.ambito_activo == "negocio")
 
+    def _al_pulsar_identidad(self, ambito: str) -> None:
+        self.solicitar_configuracion_seccion.emit(ambito)
+
+    def _actualizar_insignia_identidad(self) -> None:
+        acento = (
+            self.gestor_temas.paleta_activa().acento
+            if self.gestor_temas is not None
+            else "#0284C7"
+        )
+        self.insignia_identidad.actualizar_identidad(
+            self.ambito_activo,
+            self.gestor_ajustes,
+            color_acento=acento,
+        )
+
+    def _abrir_panel_tasas(self) -> None:
+        self.visor_tasas.abrir_dialogo_mundial(self)
+
     def actualizar_configuracion(self) -> None:
         if self.gestor_ajustes is not None:
+            establecer_decimales_monto_ui(self.gestor_ajustes.decimales_monto)
             self.etiqueta_negocio = self.gestor_ajustes.etiqueta_ambito_negocio
             self._atajo_escape.setShortcut(QKeySequence(self.gestor_ajustes.atajo_repliegue))
             self._atajo_frente.setShortcut(QKeySequence(self.gestor_ajustes.atajo_traer_frente))
@@ -538,7 +589,9 @@ class VentanaEspacioTrabajo(QWidget):
                 self.ambito_activo = "negocio"
 
         self._actualizar_botones_ambito()
+        self._actualizar_insignia_identidad()
         self._reconstruir_pestanas_superiores()
+        self.visor_tasas.refrescar()
 
     def cambiar_a_ambito(self, ambito: str) -> bool:
         destino = "negocio" if ambito == "negocio" else "personal"
@@ -557,6 +610,7 @@ class VentanaEspacioTrabajo(QWidget):
         self.guardar_pendientes()
         self.ambito_activo = destino
         self._actualizar_botones_ambito()
+        self._actualizar_insignia_identidad()
         self._reconstruir_pestanas_superiores()
         self.refrescar_todo()
         self._sincronizar_hoja()
@@ -646,6 +700,7 @@ class VentanaEspacioTrabajo(QWidget):
             self.diseno_horario.addStretch(1)
             return
 
+        dec = self.gestor_ajustes.decimales_monto if self.gestor_ajustes is not None else 2
         for comp in resumen.compromisos:
             estado = "Vencido" if comp.vencido else "Pendiente"
             tarjeta_comp = QFrame()
@@ -654,7 +709,8 @@ class VentanaEspacioTrabajo(QWidget):
             lay_comp = QVBoxLayout(tarjeta_comp)
             lay_comp.setContentsMargins(7, 5, 7, 5)
             lay_comp.setSpacing(2)
-            etiqueta = QLabel(f"• {estado}: {comp.concepto} ({comp.monto} {comp.codigo_moneda})")
+            monto_txt = formatear_monto_contable(comp.monto, dec)
+            etiqueta = QLabel(f"• {estado}: {comp.concepto} ({monto_txt} {comp.codigo_moneda})")
             etiqueta.setWordWrap(True)
             lay_comp.addWidget(etiqueta)
             self.diseno_horario.addWidget(tarjeta_comp)
@@ -665,6 +721,8 @@ class VentanaEspacioTrabajo(QWidget):
         self.diseno_horario.addStretch(1)
 
     def refrescar_todo(self) -> None:
+        if self.gestor_ajustes is not None:
+            establecer_decimales_monto_ui(self.gestor_ajustes.decimales_monto)
         ambito = self.ambito_activo
         try:
             for vista in (
@@ -675,8 +733,10 @@ class VentanaEspacioTrabajo(QWidget):
                 self.vista_patrimonio,
                 self.vista_reportes,
                 self.vista_endeudamiento,
+                self.vista_estados_cuenta,
             ):
                 vista.refrescar_datos(ambito)
+            self.visor_tasas.refrescar()
         except ErrorBovedaBloqueada:
             return
         self._refrescar_panel_horario()

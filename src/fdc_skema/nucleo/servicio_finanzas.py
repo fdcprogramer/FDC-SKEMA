@@ -19,9 +19,11 @@ from fdc_skema.nucleo.base_datos import (
     SEIS_DECIMALES,
     convertir_a_decimal,
     convertir_tasa_decimal,
+    cuantizador_decimales,
     formatear_tasa_moneda,
     formatear_texto_moneda,
 )
+from fdc_skema.nucleo.catalogo_monedas import normalizar_recurrencia_categoria
 
 TIPOS_MOVIMIENTO_VALIDOS = ("ingreso", "gasto", "transferencia")
 ESTADOS_PAGO_VALIDOS = ("pagado", "pendiente")
@@ -53,6 +55,7 @@ MESES_CORTOS_ES = (
 
 TABLAS_REFERENCIA_MONEDA = (
     ("cuentas", "cuentas"),
+    ("categorias", "categorías"),
     ("movimientos", "movimientos"),
     ("inventario", "artículos de inventario"),
     ("deudas", "deudas"),
@@ -347,6 +350,76 @@ class ServicioFinanzas:
         )
         return _cuantizar_moneda(monto_dec * tasa_ref)
 
+    def convertir_entre_monedas(
+        self,
+        monto: Decimal | str | int,
+        codigo_origen: str,
+        codigo_destino: str,
+        cache_tasas_usd: dict[str, str | Decimal] | None = None,
+        decimales: int = 2,
+    ) -> Decimal:
+        """Convierte entre dos monedas usando la tabla `monedas` o el caché mundial base USD."""
+        cuantizador = cuantizador_decimales(decimales)
+        orig = str(codigo_origen or "").strip().upper()
+        dest = str(codigo_destino or "").strip().upper()
+        if not orig or not dest:
+            raise ValueError("Indica las monedas de origen y destino.")
+        try:
+            monto_dec = Decimal(str(monto).strip() or "0")
+        except Exception as error:
+            raise ValueError("Monto inválido para conversión.") from error
+        if orig == dest:
+            return monto_dec.quantize(cuantizador, rounding=ROUND_HALF_UP)
+
+        mapa_bd = self.obtener_mapa_monedas()
+        mapa_usd: dict[str, Decimal] = {}
+        if cache_tasas_usd:
+            for clave, valor in cache_tasas_usd.items():
+                tasa = convertir_tasa_decimal(valor)
+                if tasa > CERO_TASA:
+                    mapa_usd[str(clave).strip().upper()] = tasa
+        if mapa_usd:
+            mapa_usd.setdefault("USD", UNO_TASA)
+
+        if (not mapa_usd or (orig not in mapa_usd and dest not in mapa_usd)) and (
+            orig in mapa_bd and dest in mapa_bd
+        ):
+            tasa_orig = mapa_bd[orig]["tasa_referencia"]
+            tasa_dest = mapa_bd[dest]["tasa_referencia"]
+            if (
+                isinstance(tasa_orig, Decimal)
+                and isinstance(tasa_dest, Decimal)
+                and tasa_orig > CERO_TASA
+                and tasa_dest > CERO_TASA
+            ):
+                return (monto_dec * tasa_orig / tasa_dest).quantize(
+                    cuantizador, rounding=ROUND_HALF_UP
+                )
+
+        principal = next(
+            (cod for cod, datos in mapa_bd.items() if bool(datos.get("es_principal"))),
+            "",
+        )
+
+        def _tasa_por_usd(codigo: str) -> Decimal | None:
+            if codigo in mapa_usd:
+                return mapa_usd[codigo]
+            if codigo in mapa_bd and principal and principal in mapa_usd:
+                tasa_ref = mapa_bd[codigo]["tasa_referencia"]
+                if isinstance(tasa_ref, Decimal) and tasa_ref > CERO_TASA:
+                    return mapa_usd[principal] / tasa_ref
+            if codigo == "USDT":
+                return UNO_TASA
+            return None
+
+        tasa_orig_usd = _tasa_por_usd(orig)
+        tasa_dest_usd = _tasa_por_usd(dest)
+        if tasa_orig_usd is None or tasa_dest_usd is None or tasa_orig_usd <= CERO_TASA:
+            raise ValueError(f"No hay tasa disponible para convertir {orig} a {dest}.")
+        return (monto_dec * tasa_dest_usd / tasa_orig_usd).quantize(
+            cuantizador, rounding=ROUND_HALF_UP
+        )
+
     # ------------------------------------------------------------------
     # Cuentas
     # ------------------------------------------------------------------
@@ -582,6 +655,9 @@ class ServicioFinanzas:
         grupo_presupuesto: str = "necesidad",
         presupuesto_mensual: str | Decimal = "0.00",
         dia_vencimiento: int | None = None,
+        codigo_moneda: str | None = None,
+        frecuencia_recurrencia: str | None = None,
+        mes_recurrencia: int | None = None,
     ) -> int:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -589,17 +665,21 @@ class ServicioFinanzas:
         flujo_limpio = flujo.strip().lower()
         if flujo_limpio not in FLUJOS_CATEGORIA_VALIDOS:
             raise ValueError("El flujo de la categoría debe ser ingreso, gasto, ahorro o transferencia.")
-        grupo_limpio = grupo_presupuesto.strip().lower()
-        if grupo_limpio not in GRUPOS_PRESUPUESTO_VALIDOS:
-            raise ValueError("El grupo de presupuesto es inválido.")
-        dia_validado = self._validar_dia_mes(dia_vencimiento, "día de vencimiento")
+        grupo_limpio = grupo_presupuesto.strip().lower() or "necesidad"
+        moneda = self._resolver_codigo_moneda(codigo_moneda)
+        frec_norm, dia_norm, mes_norm = normalizar_recurrencia_categoria(
+            frecuencia_recurrencia,
+            dia_vencimiento,
+            mes_recurrencia,
+        )
 
         with self.gestor_bd.conectar() as conexion:
             cursor = conexion.execute(
                 """
                 INSERT INTO categorias
-                (nombre, flujo, ambito, grupo_presupuesto, presupuesto_mensual, dia_vencimiento)
-                VALUES (?, ?, ?, ?, ?, ?);
+                (nombre, flujo, ambito, grupo_presupuesto, presupuesto_mensual,
+                 dia_vencimiento, codigo_moneda, frecuencia_recurrencia, mes_recurrencia)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     nombre_limpio,
@@ -607,7 +687,10 @@ class ServicioFinanzas:
                     ambito.strip().lower() or "personal",
                     grupo_limpio,
                     formatear_texto_moneda(presupuesto_mensual),
-                    dia_validado,
+                    dia_norm,
+                    moneda,
+                    frec_norm,
+                    mes_norm,
                 ),
             )
             return int(cursor.lastrowid or 0)
@@ -621,6 +704,9 @@ class ServicioFinanzas:
         grupo_presupuesto: str,
         presupuesto_mensual: str | Decimal = "0.00",
         dia_vencimiento: int | None = None,
+        codigo_moneda: str | None = None,
+        frecuencia_recurrencia: str | None = None,
+        mes_recurrencia: int | None = None,
     ) -> None:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -628,17 +714,34 @@ class ServicioFinanzas:
         flujo_limpio = flujo.strip().lower()
         if flujo_limpio not in FLUJOS_CATEGORIA_VALIDOS:
             raise ValueError("El flujo de la categoría debe ser ingreso, gasto, ahorro o transferencia.")
-        grupo_limpio = grupo_presupuesto.strip().lower()
-        if grupo_limpio not in GRUPOS_PRESUPUESTO_VALIDOS:
-            raise ValueError("El grupo de presupuesto es inválido.")
-        dia_validado = self._validar_dia_mes(dia_vencimiento, "día de vencimiento")
+        grupo_limpio = grupo_presupuesto.strip().lower() or "necesidad"
+        frec_norm, dia_norm, mes_norm = normalizar_recurrencia_categoria(
+            frecuencia_recurrencia,
+            dia_vencimiento,
+            mes_recurrencia,
+        )
 
         with self.gestor_bd.conectar() as conexion:
+            if codigo_moneda is None:
+                fila_actual = conexion.execute(
+                    "SELECT codigo_moneda FROM categorias WHERE id = ?;",
+                    (id_categoria,),
+                ).fetchone()
+                moneda_actual = (
+                    str(fila_actual["codigo_moneda"]).strip().upper()
+                    if fila_actual is not None and fila_actual["codigo_moneda"]
+                    else ""
+                )
+                moneda = moneda_actual or self._resolver_codigo_moneda(None)
+            else:
+                moneda = self._resolver_codigo_moneda(codigo_moneda)
+
             conexion.execute(
                 """
                 UPDATE categorias SET
                     nombre = ?, flujo = ?, ambito = ?, grupo_presupuesto = ?,
-                    presupuesto_mensual = ?, dia_vencimiento = ?
+                    presupuesto_mensual = ?, dia_vencimiento = ?, codigo_moneda = ?,
+                    frecuencia_recurrencia = ?, mes_recurrencia = ?
                 WHERE id = ?;
                 """,
                 (
@@ -647,7 +750,10 @@ class ServicioFinanzas:
                     ambito.strip().lower() or "personal",
                     grupo_limpio,
                     formatear_texto_moneda(presupuesto_mensual),
-                    dia_validado,
+                    dia_norm,
+                    moneda,
+                    frec_norm,
+                    mes_norm,
                     id_categoria,
                 ),
             )
@@ -2316,8 +2422,18 @@ class ServicioFinanzas:
         inventario_bajo = self.listar_inventario(solo_bajo_minimo=True, ambito=ambito)
 
         ejecucion: list[dict[str, object]] = []
+        mapa_monedas = self.obtener_mapa_monedas()
         for categoria in categorias:
-            presup = convertir_a_decimal(categoria["presupuesto_mensual"])
+            moneda_cat = (
+                str(categoria["codigo_moneda"] or "").strip().upper()
+                or str(resumen["moneda_principal"])
+            )
+            presup_origen = convertir_a_decimal(categoria["presupuesto_mensual"])
+            presup = self.convertir_a_moneda_principal(
+                presup_origen,
+                moneda_cat,
+                mapa_monedas=mapa_monedas,
+            )
             gastado = self.gasto_categoria_mes(
                 int(categoria["id"]),
                 anio,
@@ -2333,6 +2449,10 @@ class ServicioFinanzas:
                 {
                     "categoria": str(categoria["nombre"]),
                     "presupuesto": presup,
+                    "presupuesto_origen": presup_origen,
+                    "codigo_moneda": moneda_cat,
+                    "frecuencia_recurrencia": str(categoria["frecuencia_recurrencia"] or "ninguna"),
+                    "mes_recurrencia": categoria["mes_recurrencia"],
                     "gastado": gastado,
                     "porcentaje": porcentaje,
                 }
@@ -2608,6 +2728,286 @@ class ServicioFinanzas:
                 "explicacion": explicacion,
                 "escenarios_plazo": escenarios_plazo,
             }
+
+    # ------------------------------------------------------------------
+    # Estados de cuenta individuales y conciliación bancaria
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _calcular_flujo_cuenta_movimiento(
+        fila: sqlite3.Row,
+        id_cuenta: int,
+        moneda_cuenta: str,
+    ) -> tuple[Decimal, Decimal, str]:
+        """Calcula (entrada, salida, detalle) de un movimiento en la moneda de la cuenta."""
+        monto = convertir_a_decimal(fila["monto"])
+        tasa = convertir_tasa_decimal(fila["tasa_cambio"])
+        if tasa <= CERO_TASA:
+            tasa = UNO_TASA
+        tipo = str(fila["tipo"])
+        moneda_mov = str(fila["codigo_moneda"]).strip().upper()
+        moneda_origen = str(fila["moneda_origen"] or "").strip().upper()
+        moneda_destino = str(fila["moneda_destino"] or "").strip().upper()
+        descripcion = str(fila["descripcion"] or "").strip()
+        categoria = str(fila["categoria_nombre"] or "").strip()
+        entrada = CERO_MONEDA
+        salida = CERO_MONEDA
+
+        if tipo == "ingreso" and int(fila["id_cuenta_origen"]) == id_cuenta:
+            entrada = monto if moneda_mov == moneda_cuenta else _cuantizar_moneda(monto * tasa)
+            detalle = descripcion or categoria or "Ingreso"
+        elif tipo == "gasto" and int(fila["id_cuenta_origen"]) == id_cuenta:
+            salida = monto if moneda_mov == moneda_cuenta else _cuantizar_moneda(monto * tasa)
+            detalle = descripcion or categoria or "Gasto"
+        elif tipo == "transferencia":
+            if int(fila["id_cuenta_origen"]) == id_cuenta:
+                salida = monto
+                destino = str(fila["cuenta_destino_nombre"] or "otra cuenta").strip()
+                base = f"Transferencia a {destino}"
+                detalle = f"{base} — {descripcion}" if descripcion else base
+            elif fila["id_cuenta_destino"] is not None and int(fila["id_cuenta_destino"]) == id_cuenta:
+                if moneda_origen and moneda_destino and moneda_origen != moneda_destino:
+                    entrada = _cuantizar_moneda(monto * tasa)
+                else:
+                    entrada = monto
+                origen = str(fila["cuenta_origen_nombre"] or "otra cuenta").strip()
+                base = f"Transferencia desde {origen}"
+                detalle = f"{base} — {descripcion}" if descripcion else base
+            else:
+                detalle = descripcion or "Transferencia"
+        else:
+            detalle = descripcion or categoria or tipo.capitalize()
+        return _cuantizar_moneda(entrada), _cuantizar_moneda(salida), detalle
+
+    def cambiar_conciliacion_movimiento(
+        self,
+        id_movimiento: int,
+        conciliado: bool,
+        fecha_conciliacion: str = "",
+    ) -> None:
+        valor_flag = 1 if conciliado else 0
+        fecha_final = (
+            self._validar_fecha(fecha_conciliacion)
+            if (conciliado and fecha_conciliacion.strip())
+            else (date.today().isoformat() if conciliado else "")
+        )
+        with self.gestor_bd.conectar() as conexion:
+            cursor = conexion.execute(
+                """
+                UPDATE movimientos
+                SET conciliado = ?, fecha_conciliacion = ?
+                WHERE id = ?;
+                """,
+                (valor_flag, fecha_final, int(id_movimiento)),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError("El movimiento indicado no existe.")
+
+    def conciliar_movimientos_lote(
+        self,
+        ids_movimientos: list[int],
+        conciliado: bool = True,
+        fecha_conciliacion: str = "",
+    ) -> int:
+        ids_limpios = [int(i) for i in ids_movimientos if int(i) > 0]
+        if not ids_limpios:
+            return 0
+        valor_flag = 1 if conciliado else 0
+        fecha_final = (
+            self._validar_fecha(fecha_conciliacion)
+            if (conciliado and fecha_conciliacion.strip())
+            else (date.today().isoformat() if conciliado else "")
+        )
+        marcadores = ", ".join("?" for _ in ids_limpios)
+        with self.gestor_bd.conectar() as conexion:
+            cursor = conexion.execute(
+                f"""
+                UPDATE movimientos
+                SET conciliado = ?, fecha_conciliacion = ?
+                WHERE id IN ({marcadores});
+                """,
+                [valor_flag, fecha_final, *ids_limpios],
+            )
+            return int(cursor.rowcount or 0)
+
+    def registrar_ajuste_conciliacion(
+        self,
+        id_cuenta: int,
+        diferencia: str | Decimal,
+        fecha: str | None = None,
+        descripcion: str = "Ajuste de conciliación bancaria",
+        referencia: str = "CONCILIACION",
+    ) -> int | None:
+        diff = convertir_a_decimal(diferencia)
+        if diff == CERO_MONEDA:
+            return None
+        with self.gestor_bd.conectar() as conexion:
+            fila_cta = conexion.execute(
+                "SELECT ambito, codigo_moneda FROM cuentas WHERE id = ?;",
+                (int(id_cuenta),),
+            ).fetchone()
+        if fila_cta is None:
+            raise ValueError("La cuenta indicada no existe.")
+        tipo = "ingreso" if diff > CERO_MONEDA else "gasto"
+        fecha_mov = self._validar_fecha(fecha) if fecha else date.today().isoformat()
+        id_mov = self.agregar_movimiento(
+            fecha=fecha_mov,
+            tipo=tipo,
+            id_cuenta_origen=int(id_cuenta),
+            monto=abs(diff),
+            ambito=str(fila_cta["ambito"]),
+            estado_pago="pagado",
+            codigo_moneda=str(fila_cta["codigo_moneda"]),
+            descripcion=descripcion.strip() or "Ajuste de conciliación bancaria",
+            referencia=referencia.strip() or "CONCILIACION",
+            etiqueta="conciliacion",
+        )
+        self.cambiar_conciliacion_movimiento(id_mov, True, fecha_conciliacion=fecha_mov)
+        return id_mov
+
+    def obtener_estado_cuenta(
+        self,
+        id_cuenta: int,
+        desde: str | None = None,
+        hasta: str | None = None,
+        incluir_pendientes: bool = False,
+    ) -> dict[str, object]:
+        """Genera el estado de cuenta cronológico con saldo corrido y conciliación exacta."""
+        desde_limpio = self._validar_fecha(desde) if (desde and desde.strip()) else None
+        hasta_limpio = self._validar_fecha(hasta) if (hasta and hasta.strip()) else None
+        if desde_limpio and hasta_limpio and desde_limpio > hasta_limpio:
+            raise ValueError("La fecha inicial no puede ser posterior a la fecha final.")
+
+        with self.gestor_bd.conectar() as conexion:
+            fila_cuenta = conexion.execute(
+                "SELECT * FROM cuentas WHERE id = ?;",
+                (int(id_cuenta),),
+            ).fetchone()
+            if fila_cuenta is None:
+                raise ValueError("La cuenta indicada no existe.")
+
+            filas = conexion.execute(
+                """
+                SELECT m.*,
+                       c.nombre  AS categoria_nombre,
+                       co.nombre AS cuenta_origen_nombre,
+                       co.codigo_moneda AS moneda_origen,
+                       cd.nombre AS cuenta_destino_nombre,
+                       cd.codigo_moneda AS moneda_destino,
+                       k.nombre  AS contacto_nombre
+                FROM movimientos m
+                LEFT JOIN categorias c ON c.id = m.id_categoria
+                LEFT JOIN cuentas co   ON co.id = m.id_cuenta_origen
+                LEFT JOIN cuentas cd   ON cd.id = m.id_cuenta_destino
+                LEFT JOIN contactos k  ON k.id = m.id_contacto
+                WHERE m.id_cuenta_origen = ? OR m.id_cuenta_destino = ?
+                ORDER BY m.fecha ASC, m.id ASC;
+                """,
+                (int(id_cuenta), int(id_cuenta)),
+            ).fetchall()
+
+        mapa_monedas = self.obtener_mapa_monedas()
+        codigo_moneda = str(fila_cuenta["codigo_moneda"]).strip().upper()
+        datos_mon = mapa_monedas.get(codigo_moneda, {})
+        simbolo_moneda = str(datos_mon.get("simbolo") or codigo_moneda)
+        saldo_inicial = convertir_a_decimal(fila_cuenta["saldo_inicial"])
+
+        saldo_apertura = saldo_inicial
+        saldo_corrido = saldo_inicial
+        saldo_conciliado = saldo_inicial
+        total_ingresos = CERO_MONEDA
+        total_egresos = CERO_MONEDA
+        neto_sin_conciliar = CERO_MONEDA
+        cantidad_conciliados = 0
+        cantidad_sin_conciliar = 0
+        lineas: list[dict[str, object]] = []
+
+        for fila in filas:
+            fecha_mov = str(fila["fecha"])
+            if hasta_limpio and fecha_mov > hasta_limpio:
+                continue
+
+            entrada, salida, detalle = self._calcular_flujo_cuenta_movimiento(
+                fila, int(id_cuenta), codigo_moneda
+            )
+            estado_pago = str(fila["estado_pago"] or "pagado")
+            es_conciliado = bool(fila["conciliado"])
+
+            if desde_limpio and fecha_mov < desde_limpio:
+                if estado_pago == "pagado":
+                    delta = _cuantizar_moneda(entrada - salida)
+                    saldo_apertura = _cuantizar_moneda(saldo_apertura + delta)
+                    saldo_corrido = saldo_apertura
+                    if es_conciliado:
+                        saldo_conciliado = _cuantizar_moneda(saldo_conciliado + delta)
+                        cantidad_conciliados += 1
+                    else:
+                        neto_sin_conciliar = _cuantizar_moneda(neto_sin_conciliar + delta)
+                        cantidad_sin_conciliar += 1
+                continue
+
+            if estado_pago != "pagado" and not incluir_pendientes:
+                continue
+
+            if estado_pago == "pagado":
+                delta = _cuantizar_moneda(entrada - salida)
+                total_ingresos = _cuantizar_moneda(total_ingresos + entrada)
+                total_egresos = _cuantizar_moneda(total_egresos + salida)
+                saldo_corrido = _cuantizar_moneda(saldo_corrido + delta)
+                if es_conciliado:
+                    saldo_conciliado = _cuantizar_moneda(saldo_conciliado + delta)
+                    cantidad_conciliados += 1
+                else:
+                    neto_sin_conciliar = _cuantizar_moneda(neto_sin_conciliar + delta)
+                    cantidad_sin_conciliar += 1
+
+            lineas.append(
+                {
+                    "id": int(fila["id"]),
+                    "fecha": fecha_mov,
+                    "tipo": str(fila["tipo"]),
+                    "estado_pago": estado_pago,
+                    "conciliado": es_conciliado,
+                    "fecha_conciliacion": str(fila["fecha_conciliacion"] or ""),
+                    "categoria_nombre": str(fila["categoria_nombre"] or ""),
+                    "descripcion": str(fila["descripcion"] or ""),
+                    "detalle_movimiento": detalle,
+                    "referencia": str(fila["referencia"] or ""),
+                    "medio_pago": str(fila["medio_pago"] or ""),
+                    "entrada": entrada if estado_pago == "pagado" else CERO_MONEDA,
+                    "salida": salida if estado_pago == "pagado" else CERO_MONEDA,
+                    "saldo_corrido": saldo_corrido,
+                    "codigo_moneda_original": str(fila["codigo_moneda"]).strip().upper(),
+                    "monto_original": convertir_a_decimal(fila["monto"]),
+                    "cuenta_origen_nombre": str(fila["cuenta_origen_nombre"] or ""),
+                    "cuenta_destino_nombre": str(fila["cuenta_destino_nombre"] or ""),
+                    "contacto_nombre": str(fila["contacto_nombre"] or ""),
+                }
+            )
+
+        return {
+            "cuenta": {
+                "id": int(fila_cuenta["id"]),
+                "nombre": str(fila_cuenta["nombre"]),
+                "tipo": str(fila_cuenta["tipo"]),
+                "ambito": str(fila_cuenta["ambito"]),
+                "codigo_moneda": codigo_moneda,
+                "simbolo_moneda": simbolo_moneda,
+                "saldo_inicial": saldo_inicial,
+                "activa": bool(fila_cuenta["activa"]),
+            },
+            "desde": desde_limpio or "",
+            "hasta": hasta_limpio or "",
+            "saldo_apertura": saldo_apertura,
+            "total_ingresos": total_ingresos,
+            "total_egresos": total_egresos,
+            "flujo_neto": _cuantizar_moneda(total_ingresos - total_egresos),
+            "saldo_final": saldo_corrido,
+            "saldo_conciliado": saldo_conciliado,
+            "neto_sin_conciliar": neto_sin_conciliar,
+            "cantidad_conciliados": cantidad_conciliados,
+            "cantidad_sin_conciliar": cantidad_sin_conciliar,
+            "lineas": lineas,
+        }
 
 
 __all__ = [

@@ -76,14 +76,14 @@ Al pulsar `Ctrl+Alt+S`, el foco se ubica automáticamente sobre la cuadrícula d
 |---|---|
 | `Ctrl+Alt+1` / `Ctrl+Alt+Num+1` | Cambiar al ámbito **Personal** |
 | `Ctrl+Alt+2` / `Ctrl+Alt+Num+2` | Cambiar al ámbito **Negocio / Empresa** |
-| `Ctrl+1` … `Ctrl+8` | Saltar directamente a la pestaña superior correspondiente (soporta `Ctrl+Num+1…8`) |
+| `Ctrl+1` … `Ctrl+9` | Saltar directamente a la pestaña superior correspondiente (soporta `Ctrl+Num+1…9`) |
 | `Ctrl+Alt+S` | Traer la ventana del Espacio de Trabajo al frente |
 | `Ctrl+Alt+F` | Guardar apuntes, cerrar Espacio de Trabajo y enviar widget al fondo |
 | `Esc` *(editable)* | Autoguardar apuntes pendientes, ocultar Espacio de Trabajo y volver al widget |
 
 ### Distribución de pestañas por ámbito
-- **Personal:** `Ctrl+1` Resumen Financiero · `Ctrl+2` Movimientos · `Ctrl+3` Cuentas y Presupuestos · `Ctrl+4` Metas, Deudas y Patrimonio · `Ctrl+5` Capacidad de Endeudamiento · `Ctrl+6` Reportes y Datos · `Ctrl+7` Asistente IA *(solo si algún permiso IA está habilitado)*.
-- **Negocio / Empresa:** `Ctrl+1` Resumen Financiero · `Ctrl+2` Movimientos y Operación · `Ctrl+3` Cuentas e Impuestos · `Ctrl+4` Contactos e Inventario · `Ctrl+5` Obligaciones y Patrimonio · `Ctrl+6` Capacidad de Endeudamiento · `Ctrl+7` Reportes y Datos · `Ctrl+8` Asistente IA *(si está habilitado)*.
+- **Personal:** `Ctrl+1` Resumen Financiero · `Ctrl+2` Movimientos · `Ctrl+3` Cuentas y Presupuestos · `Ctrl+4` Estados de Cuenta · `Ctrl+5` Metas, Deudas y Patrimonio · `Ctrl+6` Capacidad de Endeudamiento · `Ctrl+7` Reportes y Datos · `Ctrl+8` Asistente IA *(solo si algún permiso IA está habilitado)*.
+- **Negocio / Empresa:** `Ctrl+1` Resumen Financiero · `Ctrl+2` Movimientos y Operación · `Ctrl+3` Cuentas e Impuestos · `Ctrl+4` Estados de Cuenta · `Ctrl+5` Contactos e Inventario · `Ctrl+6` Obligaciones y Patrimonio · `Ctrl+7` Capacidad de Endeudamiento · `Ctrl+8` Reportes y Datos · `Ctrl+9` Asistente IA *(si está habilitado)*.
 
 ---
 

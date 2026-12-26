@@ -13,12 +13,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from decimal import Decimal
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QKeyEvent, QPalette
+from PySide6.QtGui import QColor, QKeyEvent, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar
 
 from fdc_skema import asegurar_desktop_file, sincronizar_autostart_escritorio
 from fdc_skema.interfaz.componentes.calculadora_contable import evaluar_expresion_contable
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
+from fdc_skema.interfaz.componentes.panel_tasas_conversor import (
+    BarraVisorTasas,
+    DialogoTasasConversorMundial,
+)
 from fdc_skema.interfaz.dialogo_configuracion import DialogoConfiguracion
 from fdc_skema.interfaz.dialogo_desbloqueo import DialogoDesbloqueo
 from fdc_skema.interfaz.temas import (
@@ -328,11 +333,14 @@ def main() -> None:
         pixmap_qr = dialogo_cfg.etiqueta_qr.pixmap()
         _asegurar(pixmap_qr is not None and not pixmap_qr.isNull(), "El QR TOTP en memoria es nulo.")
 
+        _asegurar(dialogo_cfg.spn_decimales_monto.value() == 2, "spn_decimales_monto debe iniciar en 2.")
+        _asegurar(dialogo_cfg.cmb_portal_tasas.count() >= 6, "cmb_portal_tasas debe listar >=6 portales.")
+
         # Alta y edición rápida de cuenta y categoría desde Configuración -> Personal
         ctrl_per = dialogo_cfg._ctrl_personal
         ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR")
         ctrl_per["cmb_cta_moneda"].setCurrentText("EUR")
-        ctrl_per["ed_cta_saldo"].setText("1500.00")
+        ctrl_per["ed_cta_saldo"].establecer_valor("1500.00")
         dialogo_cfg._agregar_cuenta_rapida("personal")
         _asegurar(ctrl_per["tabla_cuentas"].rowCount() == 1, "No se agregó la cuenta rápida.")
 
@@ -343,39 +351,41 @@ def main() -> None:
             "No se cargó la cuenta seleccionada en el formulario.",
         )
         ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR Editada")
-        ctrl_per["ed_cta_saldo"].setText("2250.50")
+        ctrl_per["ed_cta_saldo"].establecer_valor("2250.50")
         dialogo_cfg._editar_cuenta_rapida("personal")
         _asegurar(
             ctrl_per["tabla_cuentas"].item(0, 1).text() == "Cuenta Principal EUR Editada"
-            and ctrl_per["tabla_cuentas"].item(0, 4).text() == "2250.50",
-            "No se editó correctamente la cuenta rápida en Configuración.",
+            and ctrl_per["tabla_cuentas"].item(0, 4).text() == "2.250,50",
+            f"No se editó correctamente la cuenta rápida en Configuración: {ctrl_per['tabla_cuentas'].item(0, 4).text()!r}",
         )
         ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR")
-        ctrl_per["ed_cta_saldo"].setText("1500.00")
+        ctrl_per["ed_cta_saldo"].establecer_valor("1500.00")
         dialogo_cfg._editar_cuenta_rapida("personal")
 
         ctrl_per["ed_cat_nombre"].setText("Vivienda")
         ctrl_per["cmb_cat_flujo"].setCurrentText("gasto")
-        ctrl_per["ed_cat_presup"].setText("600.00")
-        ctrl_per["spn_cat_dia"].setValue(5)
+        ctrl_per["cmb_cat_moneda"].setCurrentText("EUR")
+        ctrl_per["ed_cat_presup"].establecer_valor("600.00")
+        ctrl_per["sel_cat_recurrencia"].establecer_recurrencia("mensual", 5)
         dialogo_cfg._agregar_categoria_rapida("personal")
         _asegurar(ctrl_per["tabla_cats"].rowCount() == 1, "No se agregó la categoría rápida.")
 
         ctrl_per["tabla_cats"].selectRow(0)
         dialogo_cfg._cargar_categoria_seleccionada_rapida("personal")
         ctrl_per["ed_cat_nombre"].setText("Vivienda y Servicios")
-        ctrl_per["ed_cat_presup"].setText("750.00")
-        ctrl_per["spn_cat_dia"].setValue(10)
+        ctrl_per["ed_cat_presup"].establecer_valor("750.00")
+        ctrl_per["sel_cat_recurrencia"].establecer_recurrencia("quincenal", 1)
         dialogo_cfg._editar_categoria_rapida("personal")
         _asegurar(
             ctrl_per["tabla_cats"].item(0, 1).text() == "Vivienda y Servicios"
-            and ctrl_per["tabla_cats"].item(0, 4).text() == "750.00"
-            and ctrl_per["tabla_cats"].item(0, 5).text() == "10",
-            "No se editó correctamente la categoría rápida en Configuración.",
+            and ctrl_per["tabla_cats"].item(0, 4).text() == "EUR"
+            and ctrl_per["tabla_cats"].item(0, 5).text() == "750,00"
+            and "Quincenal" in ctrl_per["tabla_cats"].item(0, 6).text(),
+            "No se editó correctamente la categoría rápida con moneda y recurrencia en Configuración.",
         )
         ctrl_per["ed_cat_nombre"].setText("Vivienda")
-        ctrl_per["ed_cat_presup"].setText("600.00")
-        ctrl_per["spn_cat_dia"].setValue(5)
+        ctrl_per["ed_cat_presup"].establecer_valor("600.00")
+        ctrl_per["sel_cat_recurrencia"].establecer_recurrencia("mensual", 5)
         dialogo_cfg._editar_categoria_rapida("personal")
 
         # Purga con respaldo desde DialogoConfiguracion sobre base auxiliar (conservando monedas libres)
@@ -792,7 +802,67 @@ def main() -> None:
             ventana.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground),
             "VentanaEspacioTrabajo debe activar WA_TranslucentBackground para cristal KWin.",
         )
-        _asegurar(not ventana.grab().isNull(), "El renderizado de VentanaEspacioTrabajo es nulo.")
+        _asegurar(
+            not ventana.grab().isNull(), "El renderizado de VentanaEspacioTrabajo es nulo."
+        )
+        # Engranaje ⚙ y visor superior de 3 monedas en VentanaEspacioTrabajo
+        _asegurar(
+            not ventana.boton_configuracion.isHidden() and ventana.boton_configuracion.text() == "⚙",
+            "Falta el botón de engranaje ⚙ en la cabecera de VentanaEspacioTrabajo.",
+        )
+        clic_cfg = {"ok": False}
+        ventana.solicitar_configuracion.connect(lambda: clic_cfg.__setitem__("ok", True))
+        ventana.boton_configuracion.click()
+        _asegurar(clic_cfg["ok"], "Pulsar ⚙ en VentanaEspacioTrabajo no emitió solicitar_configuracion.")
+        _asegurar(
+            not ventana.visor_tasas.isHidden(),
+            "El visor superior de 3 monedas debe ser visible en VentanaEspacioTrabajo.",
+        )
+
+        # VistaCuentasCategorias: catálogo mundial y categoría libre con moneda y recurrencia
+        vista_cc = ventana.vista_cuentas
+        _asegurar(
+            vista_cc.selector_catalogo_monedas.count() >= 155,
+            "selector_catalogo_monedas debe contener >=155 divisas mundiales.",
+        )
+        vista_cc.categoria_nombre.setText("Streaming Familiar")
+        vista_cc.categoria_grupo.setCurrentText("entretenimiento_libre")
+        vista_cc.categoria_presupuesto.establecer_valor("25.00")
+        vista_cc.categoria_recurrencia.establecer_recurrencia("mensual", 1)
+        vista_cc._crear_categoria()
+        _asegurar(
+            any(
+                vista_cc.tabla_categorias.item(r, 1).text() == "Streaming Familiar"
+                and "Mensual" in vista_cc.tabla_categorias.item(r, 7).text()
+                for r in range(vista_cc.tabla_categorias.rowCount())
+            ),
+            "No se creó/mostró la categoría libre con recurrencia mensual en VistaCuentasCategorias.",
+        )
+        fila_stream = next(
+            r
+            for r in range(vista_cc.tabla_categorias.rowCount())
+            if vista_cc.tabla_categorias.item(r, 1).text() == "Streaming Familiar"
+        )
+        vista_cc.tabla_categorias.selectRow(fila_stream)
+        vista_cc._cargar_categoria_seleccionada()
+        vista_cc.categoria_nombre.setText("Streaming Editado")
+        vista_cc.categoria_recurrencia.establecer_recurrencia("quincenal", 1)
+        vista_cc._guardar_categoria()
+        _asegurar(
+            any(
+                vista_cc.tabla_categorias.item(r, 1).text() == "Streaming Editado"
+                and "Quincenal" in vista_cc.tabla_categorias.item(r, 7).text()
+                for r in range(vista_cc.tabla_categorias.rowCount())
+            ),
+            "No se editó correctamente la categoría libre en VistaCuentasCategorias.",
+        )
+        fila_stream_ed = next(
+            r
+            for r in range(vista_cc.tabla_categorias.rowCount())
+            if vista_cc.tabla_categorias.item(r, 1).text() == "Streaming Editado"
+        )
+        vista_cc.tabla_categorias.selectRow(fila_stream_ed)
+        vista_cc._eliminar_categoria()
         _asegurar(
             isinstance(ventana.barra_pestanas, QTabBar),
             "La navegación superior debe ser un QTabBar de pestañas.",
@@ -936,16 +1006,17 @@ def main() -> None:
         widget.solicitar_panel.disconnect(_abrir_panel_exclusivo)
         widget.hide()
 
-        # Pestañas contextuales Personal vs Empresa, Ctrl+1..6 y capacidad de endeudamiento
+        # Pestañas contextuales Personal vs Empresa, Ctrl+1..7 y capacidad de endeudamiento
         opciones_personal = ventana.titulos_pestanas_superiores()
         _asegurar(
-            len(opciones_personal) == 6
+            len(opciones_personal) == 7
+            and "Estados de Cuenta" in opciones_personal
             and "Capacidad de Endeudamiento" in opciones_personal
             and "Contactos e Inventario" not in opciones_personal
             and "Asistente IA" not in opciones_personal,
             f"Pestañas Personal inesperadas: {opciones_personal}",
         )
-        indices_esperados = (0, 1, 2, 4, 6, 5)
+        indices_esperados = (0, 1, 2, 7, 4, 6, 5)
         for pos, vista_esperada in enumerate(indices_esperados):
             ventana._atajos_pestanas[pos].trigger()
             _procesar_eventos(app)
@@ -982,7 +1053,8 @@ def main() -> None:
         _procesar_eventos(app)
         opciones_negocio = ventana.titulos_pestanas_superiores()
         _asegurar(
-            len(opciones_negocio) == 7
+            len(opciones_negocio) == 8
+            and "Estados de Cuenta" in opciones_negocio
             and "Contactos e Inventario" in opciones_negocio
             and "Capacidad de Endeudamiento" in opciones_negocio
             and ventana.boton_ambito_negocio.text() == "Empresa",
@@ -1100,7 +1172,166 @@ def main() -> None:
             f"Secuencia IPC inesperada: {activaciones}",
         )
         print("OK [7/7]: IPC de instancia única (7 comandos incl. ABRIR_PERSONAL y ABRIR_NEGOCIO).")
-        print("EXITO TOTAL: 7/7 bloques de la prueba UI offscreen aprobados.")
+        # ------------------------------------------------------------------
+        # Bloque 8: CampoMontoContable + BarraVisorTasas + DialogoTasasConversorMundial
+        # ------------------------------------------------------------------
+        campo_monto = CampoMontoContable(decimales=2)
+        _asegurar(campo_monto.text() == "0,00", f"CampoMontoContable debe iniciar en '0,00', obtuvo {campo_monto.text()!r}.")
+        for digito in "1000000":
+            QApplication.sendEvent(
+                campo_monto,
+                QKeyEvent(QEvent.Type.KeyPress, getattr(Qt.Key, f"Key_{digito}"), Qt.KeyboardModifier.NoModifier, digito),
+            )
+        _asegurar(
+            campo_monto.text() == "1.000.000,00" and campo_monto.valor_decimal() == Decimal("1000000.00"),
+            f"Desplazamiento entero falló: {campo_monto.text()!r} / {campo_monto.valor_decimal()}",
+        )
+        for tecla_txt, tecla_qt in ((",", Qt.Key.Key_Comma), ("5", Qt.Key.Key_5), ("8", Qt.Key.Key_8)):
+            QApplication.sendEvent(
+                campo_monto,
+                QKeyEvent(QEvent.Type.KeyPress, tecla_qt, Qt.KeyboardModifier.NoModifier, tecla_txt),
+            )
+        _asegurar(
+            campo_monto.text() == "1.000.000,58" and campo_monto.valor_decimal() == Decimal("1000000.58"),
+            f"Entrada decimal explícita con ',' falló: {campo_monto.text()!r} / {campo_monto.valor_decimal()}",
+        )
+        for _ in range(4):
+            QApplication.sendEvent(
+                campo_monto,
+                QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier),
+            )
+        _asegurar(
+            campo_monto.text() == "100.000,00",
+            f"Backspace en CampoMontoContable falló: obtuvo {campo_monto.text()!r}.",
+        )
+        campo_monto.actualizar_decimales(0)
+        _asegurar(campo_monto.text() == "100.000", f"actualizar_decimales(0) falló: {campo_monto.text()!r}.")
+        campo_monto.actualizar_decimales(4)
+        _asegurar(campo_monto.text() == "100.000,0000", f"actualizar_decimales(4) falló: {campo_monto.text()!r}.")
+
+        ajustes.cache_tasas_mundiales = {
+            "USD": "1.00",
+            "VES": "52.50",
+            "USDT": "1.00",
+            "EUR": "0.90",
+            "JPY": "155.00",
+        }
+        ajustes.monedas_visor_superior = ["VES", "USD", "USDT"]
+        barra_visor = BarraVisorTasas(servicio_finanzas, ajustes, gestor_temas=gestor_temas)
+        textos_visor = [chip.text() for chip in barra_visor.etiquetas_monedas]
+        _asegurar(
+            len(textos_visor) == 3
+            and "VES" in textos_visor[0]
+            and "USD" in textos_visor[1]
+            and "USDT" in textos_visor[2],
+            f"BarraVisorTasas no mostró las 3 monedas configuradas: {textos_visor}",
+        )
+        _asegurar(not barra_visor.grab().isNull(), "El renderizado de BarraVisorTasas es nulo.")
+
+        dialogo_tasas = DialogoTasasConversorMundial(servicio_finanzas, ajustes, gestor_temas=gestor_temas)
+        _verificar_splitters_no_colapsables(dialogo_tasas, "DialogoTasasConversorMundial")
+        _asegurar(
+            dialogo_tasas.tabla_tasas.rowCount() >= 155,
+            f"El conversor mundial debe listar >=155 monedas, obtuvo {dialogo_tasas.tabla_tasas.rowCount()}.",
+        )
+        idx_usd_origen = dialogo_tasas.combo_moneda_origen.findData("USD")
+        _asegurar(idx_usd_origen >= 0, "USD no apareció en combo_moneda_origen.")
+        dialogo_tasas.combo_moneda_origen.setCurrentIndex(idx_usd_origen)
+        dialogo_tasas.campo_monto_conversion.establecer_valor("10")
+        dialogo_tasas.campo_buscar_moneda.setText("VES")
+        _asegurar(dialogo_tasas.tabla_tasas.rowCount() >= 1, "No encontró VES al filtrar tabla_tasas.")
+        equiv_ves = ""
+        for r in range(dialogo_tasas.tabla_tasas.rowCount()):
+            if dialogo_tasas.tabla_tasas.item(r, 0).text() == "VES":
+                equiv_ves = dialogo_tasas.tabla_tasas.item(r, 5).text()
+                break
+        _asegurar(
+            "525,00" in equiv_ves,
+            f"Conversión 10 USD -> VES esperada con '525,00', obtuvo {equiv_ves!r}.",
+        )
+        dialogo_tasas.campo_buscar_moneda.setText("JPY")
+        fila_jpy = next(
+            (r for r in range(dialogo_tasas.tabla_tasas.rowCount()) if dialogo_tasas.tabla_tasas.item(r, 0).text() == "JPY"),
+            -1,
+        )
+        _asegurar(fila_jpy >= 0, "No encontró JPY en tabla_tasas.")
+        dialogo_tasas.tabla_tasas.selectRow(fila_jpy)
+        _asegurar(dialogo_tasas.activar_moneda_seleccionada(), "No se pudo activar JPY desde el conversor.")
+        _asegurar(
+            any(str(m["codigo"]) == "JPY" for m in servicio_finanzas.listar_monedas()),
+            "JPY no quedó registrada en la tabla monedas tras activarla.",
+        )
+        servicio_finanzas.eliminar_moneda("JPY")
+        print("OK [8/8]: CampoMontoContable (1.000.000,00), BarraVisorTasas y DialogoTasasConversorMundial.")
+
+        # ------------------------------------------------------------------
+        # Bloque 9: Perfiles con foto/logo y VistaEstadosCuenta
+        # ------------------------------------------------------------------
+        ruta_foto_per = base_tmp / "foto_personal_ui.png"
+        ruta_logo_neg = base_tmp / "logo_negocio_ui.png"
+        px_per = QPixmap(80, 80)
+        px_per.fill(QColor("#0284C7"))
+        _asegurar(px_per.save(str(ruta_foto_per), "PNG"), "No se pudo guardar foto personal temporal.")
+        px_neg = QPixmap(80, 80)
+        px_neg.fill(QColor("#10B981"))
+        _asegurar(px_neg.save(str(ruta_logo_neg), "PNG"), "No se pudo guardar logo negocio temporal.")
+
+        dialogo_cfg.ed_perfil_personal_nombre.setText("Carlos Méndez")
+        dialogo_cfg.ed_perfil_personal_id.setText("V-20405060")
+        dialogo_cfg.establecer_imagen_perfil("personal", ruta_foto_per)
+        dialogo_cfg.ed_perfil_negocio_nombre.setText("FDC Electronics C.A.")
+        dialogo_cfg.ed_perfil_negocio_id.setText("J-12345678-9")
+        dialogo_cfg.establecer_imagen_perfil("negocio", ruta_logo_neg)
+        dialogo_cfg.guardar()
+
+        ventana.actualizar_configuracion()
+        ventana.cambiar_a_ambito("personal")
+        _asegurar(
+            ventana.insignia_identidad.lbl_nombre.text() == "Carlos Méndez"
+            and ventana.insignia_identidad.lbl_subtitulo.text() == "V-20405060"
+            and not ventana.insignia_identidad.lbl_icono.pixmap().isNull(),
+            "Insignia Personal no mostró nombre, ID ni foto.",
+        )
+        ventana.cambiar_a_ambito("negocio")
+        _asegurar(
+            ventana.insignia_identidad.lbl_nombre.text() == "FDC Electronics C.A."
+            and ventana.insignia_identidad.lbl_subtitulo.text() == "J-12345678-9"
+            and not ventana.insignia_identidad.lbl_icono.pixmap().isNull(),
+            "Insignia Negocio no mostró razón social, ID fiscal ni logo.",
+        )
+
+        ventana.cambiar_a_ambito("personal")
+        vista_ec = ventana.vista_estados_cuenta
+        _verificar_splitters_no_colapsables(vista_ec, "VistaEstadosCuenta")
+        _asegurar(
+            vista_ec.selector_cuenta.count() >= 1 and vista_ec.tabla_estado.rowCount() >= 2,
+            f"VistaEstadosCuenta no cargó cuentas/movimientos: filas={vista_ec.tabla_estado.rowCount()}",
+        )
+        vista_ec.tabla_estado.selectRow(0)
+        vista_ec._alternar_conciliacion_seleccionado()
+        _asegurar(
+            vista_ec.tabla_estado.item(0, 1).text() == "✓",
+            "No se marcó la fila como conciliada en VistaEstadosCuenta.",
+        )
+        vista_ec._conciliar_todo_periodo()
+        saldo_conc_txt = vista_ec.tarjetas["conciliado"].text()
+        vista_ec.campo_saldo_banco.establecer_valor(vista_ec._estado_actual["saldo_conciliado"])
+        _asegurar(
+            "Cuadrado ✓ (0,00)" in vista_ec.etiqueta_estado_conciliacion.text(),
+            f"Se esperaba cuenta cuadrada, obtuvo: {vista_ec.etiqueta_estado_conciliacion.text()} / {saldo_conc_txt}",
+        )
+        ruta_ec_pdf = base_tmp / "estado_cuenta_ui.pdf"
+        ventana.servicio_archivos.exportar_estado_cuenta_pdf(
+            ruta_ec_pdf,
+            int(vista_ec._id_cuenta_actual()),
+            datos_perfil=ajustes.obtener_datos_perfil("personal"),
+        )
+        _asegurar(
+            ruta_ec_pdf.exists() and ruta_ec_pdf.read_bytes()[:5] == b"%PDF-",
+            "No se generó el PDF de estado de cuenta desde UI.",
+        )
+        print("OK [9/9]: Perfiles con foto/logo en cabecera y VistaEstadosCuenta (conciliación + PDF).")
+        print("EXITO TOTAL: 9/9 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

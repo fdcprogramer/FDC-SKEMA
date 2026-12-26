@@ -31,6 +31,7 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     crear_tabla_sola_seleccion,
     fecha_corta,
     formatear_hora_12,
+    obtener_decimales_monto_ui,
 )
 from fdc_skema.nucleo.compuerta_red import ErrorRedBloqueada, obtener_compuerta_red
 from fdc_skema.nucleo.servicio_ia import (
@@ -171,8 +172,18 @@ class VistaReportesDatos(QWidget):
         mes = int(self.cmb_rep_mes.currentData() or date.today().month)
         anio = self.spn_rep_anio.value()
         try:
+            perfil = (
+                self.gestor_ajustes.obtener_datos_perfil(self._ambito)
+                if self.gestor_ajustes is not None
+                else None
+            )
             destino = self.servicio_archivos.exportar_reporte_financiero_pdf(
-                Path(ruta), anio, mes, self._ambito
+                Path(ruta),
+                anio,
+                mes,
+                self._ambito,
+                decimales=obtener_decimales_monto_ui(),
+                datos_perfil=perfil,
             )
             self._anotar(f"PDF ejecutivo generado: {destino}")
             QMessageBox.information(self, "FDC-SKEMA", f"Reporte PDF generado en {destino}.")
@@ -186,7 +197,17 @@ class VistaReportesDatos(QWidget):
         if not ruta:
             return
         try:
-            cantidad = self.servicio_archivos.exportar_movimientos_pdf(Path(ruta), self._ambito)
+            perfil = (
+                self.gestor_ajustes.obtener_datos_perfil(self._ambito)
+                if self.gestor_ajustes is not None
+                else None
+            )
+            cantidad = self.servicio_archivos.exportar_movimientos_pdf(
+                Path(ruta),
+                self._ambito,
+                decimales=obtener_decimales_monto_ui(),
+                datos_perfil=perfil,
+            )
             self._anotar(f"PDF de movimientos ({cantidad} filas): {ruta}")
             QMessageBox.information(self, "FDC-SKEMA", f"Reporte PDF generado con {cantidad} movimientos.")
         except (OSError, ValueError) as error:

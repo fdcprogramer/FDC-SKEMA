@@ -9,6 +9,9 @@ from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -23,11 +26,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_ESTADO,
     ETIQUETAS_TIPO,
     MESES_LARGOS_ES,
     OPCIONES_ESTADO_PAGO,
+    OPCIONES_FLUJO_CATEGORIA,
+    OPCIONES_GRUPO_PRESUPUESTO,
     OPCIONES_TIPO_MOVIMIENTO,
     crear_divisor_vista,
     crear_tabla_sola_seleccion,
@@ -35,8 +42,9 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     fecha_actual_iso,
     fecha_corta,
     formatear_dinero_mapa,
+    obtener_decimales_monto_ui,
 )
-from fdc_skema.nucleo.base_datos import convertir_a_decimal
+from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
 
 
 class VistaMovimientos(QWidget):
@@ -87,13 +95,26 @@ class VistaMovimientos(QWidget):
         self.selector_cuenta_destino = QComboBox()
         self.etiqueta_destino = QLabel("Cuenta destino")
         self.selector_categoria = QComboBox()
+        self.boton_nueva_categoria = QPushButton("+")
+        self.boton_nueva_categoria.setFixedWidth(30)
+        self.boton_nueva_categoria.setToolTip("Crear nueva categoría libre con su moneda")
+        self.boton_nueva_categoria.clicked.connect(self._crear_categoria_al_vuelo)
+        fila_categoria = QHBoxLayout()
+        fila_categoria.setContentsMargins(0, 0, 0, 0)
+        fila_categoria.setSpacing(4)
+        fila_categoria.addWidget(self.selector_categoria, 1)
+        fila_categoria.addWidget(self.boton_nueva_categoria)
+        contenedor_categoria = QWidget()
+        contenedor_categoria.setLayout(fila_categoria)
         self.selector_contacto = QComboBox()
         self.selector_articulo = QComboBox()
         self.selector_moneda = QComboBox()
-        self.campo_monto = QLineEdit("0.00")
-        self.campo_cantidad = QLineEdit("1.00")
-        self.campo_impuesto = QLineEdit("0.00")
-        self.campo_descuento = QLineEdit("0.00")
+        dec = obtener_decimales_monto_ui()
+        self.campo_monto = CampoMontoContable(decimales=dec)
+        self.campo_cantidad = CampoMontoContable(decimales=dec)
+        self.campo_cantidad.establecer_valor("1.00")
+        self.campo_impuesto = CampoMontoContable(decimales=dec)
+        self.campo_descuento = CampoMontoContable(decimales=dec)
         self.campo_tasa_cambio = QLineEdit("1.00")
         self.campo_medio_pago = QLineEdit()
         self.campo_medio_pago.setPlaceholderText("Ej. transferencia, efectivo, tarjeta")
@@ -115,7 +136,7 @@ class VistaMovimientos(QWidget):
             ("Ámbito", self.selector_ambito),
             ("Cuenta origen", self.selector_cuenta_origen),
             (self.etiqueta_destino, self.selector_cuenta_destino),
-            ("Categoría", self.selector_categoria),
+            ("Categoría", contenedor_categoria),
         )
         for fila, (rotulo, campo) in enumerate(pares_izq):
             rejilla.addWidget(rotulo if isinstance(rotulo, QLabel) else QLabel(rotulo), fila, 0)
@@ -329,10 +350,10 @@ class VistaMovimientos(QWidget):
             "id_categoria": self.selector_categoria.currentData(),
             "id_contacto": self.selector_contacto.currentData(),
             "id_articulo_inventario": self.selector_articulo.currentData(),
-            "cantidad": self.campo_cantidad.text().strip() or "1.00",
-            "monto": self.campo_monto.text().strip() or "0.00",
-            "porcentaje_impuesto": self.campo_impuesto.text().strip() or "0.00",
-            "porcentaje_descuento": self.campo_descuento.text().strip() or "0.00",
+            "cantidad": self.campo_cantidad.texto_canonico(),
+            "monto": self.campo_monto.texto_canonico(),
+            "porcentaje_impuesto": self.campo_impuesto.texto_canonico(),
+            "porcentaje_descuento": self.campo_descuento.texto_canonico(),
             "medio_pago": self.campo_medio_pago.text().strip(),
             "referencia": self.campo_referencia.text().strip(),
             "codigo_moneda": str(moneda_sel) if moneda_sel else None,
@@ -360,14 +381,87 @@ class VistaMovimientos(QWidget):
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
 
+    def _crear_categoria_al_vuelo(self) -> None:
+        dialogo = QDialog(self.window())
+        dialogo.setWindowTitle("Nueva categoría libre · FDC-SKEMA")
+        lay = QVBoxLayout(dialogo)
+        form = QFormLayout()
+        ed_nombre = QLineEdit()
+        ed_nombre.setPlaceholderText("Nombre libre de la categoría")
+        cmb_flujo = QComboBox()
+        for valor, texto in OPCIONES_FLUJO_CATEGORIA:
+            cmb_flujo.addItem(texto, valor)
+        tipo_actual = str(self.selector_tipo.currentData() or "gasto")
+        idx_f = cmb_flujo.findData(tipo_actual)
+        if idx_f >= 0:
+            cmb_flujo.setCurrentIndex(idx_f)
+        cmb_grupo = QComboBox()
+        cmb_grupo.setEditable(True)
+        for valor, texto in OPCIONES_GRUPO_PRESUPUESTO:
+            cmb_grupo.addItem(texto, valor)
+        cmb_moneda = QComboBox()
+        for moneda in self.servicio_finanzas.listar_monedas():
+            cod = str(moneda["codigo"])
+            cmb_moneda.addItem(f"{cod} ({moneda['simbolo']})", cod)
+        moneda_actual = self.selector_moneda.currentData()
+        if moneda_actual is not None:
+            idx_m = cmb_moneda.findData(moneda_actual)
+            if idx_m >= 0:
+                cmb_moneda.setCurrentIndex(idx_m)
+        ed_presup = CampoMontoContable(decimales=obtener_decimales_monto_ui())
+        sel_rec = SelectorRecurrenciaCategoria()
+        form.addRow("Nombre:", ed_nombre)
+        form.addRow("Flujo:", cmb_flujo)
+        form.addRow("Clasificación libre:", cmb_grupo)
+        form.addRow("Moneda:", cmb_moneda)
+        form.addRow("Presupuesto:", ed_presup)
+        form.addRow("Recurrencia:", sel_rec)
+        lay.addLayout(form)
+        botones = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        botones.accepted.connect(dialogo.accept)
+        botones.rejected.connect(dialogo.reject)
+        lay.addWidget(botones)
+        if dialogo.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            frec, dia, mes = sel_rec.obtener_recurrencia()
+            grupo_txt = cmb_grupo.currentText().strip()
+            idx_grp = cmb_grupo.findText(grupo_txt)
+            grupo_val = (
+                str(cmb_grupo.itemData(idx_grp)).lower()
+                if idx_grp >= 0 and cmb_grupo.itemData(idx_grp)
+                else (grupo_txt.lower() or "necesidad")
+            )
+            nuevo_id = self.servicio_finanzas.agregar_categoria(
+                nombre=ed_nombre.text(),
+                flujo=str(cmb_flujo.currentData()),
+                ambito=str(self.selector_ambito.currentData() or self._ambito or "personal"),
+                grupo_presupuesto=grupo_val,
+                presupuesto_mensual=ed_presup.texto_canonico(),
+                dia_vencimiento=dia,
+                codigo_moneda=str(cmb_moneda.currentData() or "") or None,
+                frecuencia_recurrencia=frec,
+                mes_recurrencia=mes,
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+            return
+        self._recargar_selectores()
+        idx_nuevo = self.selector_categoria.findData(nuevo_id)
+        if idx_nuevo >= 0:
+            self.selector_categoria.setCurrentIndex(idx_nuevo)
+        self.cambio_registrado.emit()
+
     def _limpiar_formulario(self) -> None:
         self._id_en_edicion = None
         self.boton_guardar.setText("Registrar")
         self.campo_fecha.setDate(QDate.currentDate())
-        self.campo_monto.setText("0.00")
-        self.campo_cantidad.setText("1.00")
-        self.campo_impuesto.setText("0.00")
-        self.campo_descuento.setText("0.00")
+        self.campo_monto.limpiar_monto()
+        self.campo_cantidad.establecer_valor("1.00")
+        self.campo_impuesto.limpiar_monto()
+        self.campo_descuento.limpiar_monto()
         self.campo_tasa_cambio.setText("1.00")
         self.campo_medio_pago.clear()
         self.campo_referencia.clear()
@@ -492,6 +586,11 @@ class VistaMovimientos(QWidget):
             idx_amb = self.selector_ambito.findData(ambito)
             if idx_amb >= 0:
                 self.selector_ambito.setCurrentIndex(idx_amb)
+        dec = obtener_decimales_monto_ui()
+        self.campo_monto.actualizar_decimales(dec)
+        self.campo_cantidad.actualizar_decimales(dec)
+        self.campo_impuesto.actualizar_decimales(dec)
+        self.campo_descuento.actualizar_decimales(dec)
         self._recargar_selectores()
         mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
 
@@ -523,7 +622,10 @@ class VistaMovimientos(QWidget):
                 abonado = convertir_a_decimal(str(registro["monto_abonado"] or "0.00"))
                 total = convertir_a_decimal(str(registro["monto"]))
                 if abonado > Decimal("0.00"):
-                    estado_txt = f"Pendiente ({abonado}/{total})"
+                    estado_txt = (
+                        f"Pendiente ({formatear_monto_contable(abonado, dec)}/"
+                        f"{formatear_monto_contable(total, dec)})"
+                    )
             valores = (
                 str(registro["id"]),
                 fecha_corta(str(registro["fecha"])),

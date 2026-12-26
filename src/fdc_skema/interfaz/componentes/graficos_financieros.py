@@ -8,6 +8,8 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QWidget
 
+from fdc_skema.nucleo.base_datos import formatear_monto_contable
+
 CERO = Decimal("0.00")
 UNO = Decimal("1.00")
 UN_ENTERO = Decimal("1")
@@ -250,13 +252,18 @@ class GraficosFinancieros(QWidget):
         espacio_fila = max(28, (alto - 46) // max(1, len(self._categorias)))
         ancho_barra = max(50, ancho - margen_x * 2)
 
+        from fdc_skema.interfaz.vistas._ayudantes import obtener_decimales_monto_ui
+
+        dec = obtener_decimales_monto_ui()
         for nombre, gastado, presupuesto in self._categorias:
             etiqueta = nombre if len(nombre) <= 22 else f"{nombre[:21]}…"
             pintor.setPen(color_texto)
+            gastado_txt = formatear_monto_contable(gastado, dec)
+            presup_txt = formatear_monto_contable(presupuesto, dec)
             pintor.drawText(
                 QRect(x + margen_x, y_actual, ancho_barra, 14),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"{etiqueta}: {self._simbolo} {gastado} / {presupuesto}",
+                f"{etiqueta}: {self._simbolo} {gastado_txt} / {presup_txt}",
             )
             by = y_actual + 16
             bh = 10
@@ -332,11 +339,14 @@ class GraficosFinancieros(QWidget):
         pintor.setPen(Qt.PenStyle.NoPen)
         pintor.drawEllipse(rect_int)
 
+        from fdc_skema.interfaz.vistas._ayudantes import obtener_decimales_monto_ui
+
         pintor.setPen(color_texto)
+        total_txt = formatear_monto_contable(self._liquidez_total, obtener_decimales_monto_ui())
         pintor.drawText(
             rect_int,
             Qt.AlignmentFlag.AlignCenter,
-            f"{self._simbolo} {self._liquidez_total}".strip(),
+            f"{self._simbolo} {total_txt}".strip(),
         )
 
         # Leyenda compacta

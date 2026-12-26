@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.panel_tasas_conversor import DialogoTasasConversorMundial
+from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_FLUJO,
     ETIQUETAS_GRUPO,
@@ -32,6 +35,15 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     crear_tabla_sola_seleccion,
     formatear_dinero,
     formatear_dinero_mapa,
+    obtener_decimales_monto_ui,
+)
+from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
+from fdc_skema.nucleo.base_datos import formatear_monto_contable
+from fdc_skema.nucleo.catalogo_monedas import (
+    buscar_moneda_catalogo,
+    describir_recurrencia_categoria,
+    listar_catalogo_monedas,
+    listar_plantillas_categorias,
 )
 
 
@@ -71,6 +83,22 @@ class VistaCuentasCategorias(QWidget):
         superior = QWidget()
         lay_sup = QVBoxLayout(superior)
         formulario = QFormLayout()
+        fila_cat_mon = QHBoxLayout()
+        self.selector_catalogo_monedas = QComboBox()
+        for moneda_cat in listar_catalogo_monedas():
+            self.selector_catalogo_monedas.addItem(
+                f"{moneda_cat.codigo} · {moneda_cat.nombre} ({moneda_cat.simbolo}) — {moneda_cat.region}",
+                moneda_cat.codigo,
+            )
+        self.boton_cargar_catalogo = QPushButton("Cargar moneda")
+        self.boton_cargar_catalogo.clicked.connect(self._cargar_desde_catalogo_mundial)
+        self.boton_abrir_conversor = QPushButton("Tabla mundial y conversor…")
+        self.boton_abrir_conversor.clicked.connect(self._abrir_conversor_mundial)
+        fila_cat_mon.addWidget(self.selector_catalogo_monedas, 1)
+        fila_cat_mon.addWidget(self.boton_cargar_catalogo)
+        fila_cat_mon.addWidget(self.boton_abrir_conversor)
+        formulario.addRow("Catálogo mundial (+160):", fila_cat_mon)
+
         self.moneda_codigo = QLineEdit()
         self.moneda_nombre = QLineEdit()
         self.moneda_simbolo = QLineEdit()
@@ -120,6 +148,36 @@ class VistaCuentasCategorias(QWidget):
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
 
+    def _cargar_desde_catalogo_mundial(self) -> None:
+        codigo = str(self.selector_catalogo_monedas.currentData() or "").strip().upper()
+        meta = buscar_moneda_catalogo(codigo)
+        if meta is None:
+            return
+        self.moneda_codigo.setText(meta.codigo)
+        self.moneda_nombre.setText(meta.nombre)
+        self.moneda_simbolo.setText(meta.simbolo)
+        if self.gestor_ajustes is not None:
+            cache = self.gestor_ajustes.cache_tasas_mundiales
+            principal = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]).upper()
+            try:
+                tasa = self.servicio_finanzas.convertir_entre_monedas(
+                    "1", meta.codigo, principal, cache_tasas_usd=cache, decimales=6
+                )
+                self.moneda_tasa.setText(str(tasa))
+            except ValueError:
+                self.moneda_tasa.setText("1.00")
+
+    def _abrir_conversor_mundial(self) -> None:
+        ajustes = self.gestor_ajustes if self.gestor_ajustes is not None else GestorAjustes()
+        dialogo = DialogoTasasConversorMundial(
+            self.servicio_finanzas,
+            ajustes,
+            parent=self.window(),
+        )
+        dialogo.tasas_o_visor_modificados.connect(lambda: self.refrescar_datos(self._ambito))
+        dialogo.tasas_o_visor_modificados.connect(self.cambio_registrado.emit)
+        dialogo.exec()
+
     def _cargar_moneda_seleccionada(self) -> None:
         fila = self.tabla_monedas.currentRow()
         if fila < 0:
@@ -164,7 +222,7 @@ class VistaCuentasCategorias(QWidget):
         self.cuenta_ambito.addItem("Personal", "personal")
         self.cuenta_ambito.addItem("Negocio", "negocio")
         self.cuenta_moneda = QComboBox()
-        self.cuenta_saldo_inicial = QLineEdit("0.00")
+        self.cuenta_saldo_inicial = CampoMontoContable(decimales=obtener_decimales_monto_ui())
         self.cuenta_activa = QCheckBox("Cuenta activa")
         self.cuenta_activa.setChecked(True)
         formulario.addRow("Nombre", self.cuenta_nombre)
@@ -175,19 +233,29 @@ class VistaCuentasCategorias(QWidget):
         formulario.addRow("", self.cuenta_activa)
         lay_sup.addLayout(formulario)
 
+        self.etiqueta_modo_cuenta = QLabel("Modo: Crear nueva cuenta")
+        self.etiqueta_modo_cuenta.setStyleSheet("font-size: 11px; font-weight: 600;")
+        lay_sup.addWidget(self.etiqueta_modo_cuenta)
+
         fila = QHBoxLayout()
         self.boton_cuenta_agregar = QPushButton("Crear cuenta")
+        self.boton_cuenta_editar = QPushButton("Editar seleccionada")
+        self.boton_cuenta_cancelar = QPushButton("Cancelar edición")
         self.boton_cuenta_guardar = QPushButton("Guardar cambios")
         self.boton_cuenta_activar = QPushButton("Activar / desactivar")
         self.boton_cuenta_eliminar = QPushButton("Eliminar cuenta")
         self.boton_cuenta_agregar.clicked.connect(self._crear_cuenta)
+        self.boton_cuenta_editar.clicked.connect(self._iniciar_edicion_cuenta)
+        self.boton_cuenta_cancelar.clicked.connect(self._cancelar_edicion_cuenta)
         self.boton_cuenta_guardar.clicked.connect(self._guardar_cuenta)
         self.boton_cuenta_activar.clicked.connect(self._alternar_cuenta)
         self.boton_cuenta_eliminar.clicked.connect(self._eliminar_cuenta)
+        fila.addWidget(self.boton_cuenta_eliminar)
+        fila.addWidget(self.boton_cuenta_activar)
         fila.addStretch(1)
         for boton in (
-            self.boton_cuenta_eliminar,
-            self.boton_cuenta_activar,
+            self.boton_cuenta_editar,
+            self.boton_cuenta_cancelar,
             self.boton_cuenta_guardar,
             self.boton_cuenta_agregar,
         ):
@@ -199,6 +267,7 @@ class VistaCuentasCategorias(QWidget):
         )
         self.tabla_cuentas.setColumnHidden(0, True)
         self.tabla_cuentas.itemSelectionChanged.connect(self._cargar_cuenta_seleccionada)
+        self.tabla_cuentas.cellDoubleClicked.connect(lambda _f, _c: self._iniciar_edicion_cuenta())
         divisor.addWidget(superior)
         divisor.addWidget(self.tabla_cuentas)
         return divisor
@@ -211,15 +280,29 @@ class VistaCuentasCategorias(QWidget):
                 str(self.cuenta_tipo.currentData()),
                 str(self.cuenta_ambito.currentData()),
                 codigo_moneda,
-                self.cuenta_saldo_inicial.text().strip() or "0.00",
+                self.cuenta_saldo_inicial.texto_canonico(),
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
             return
-        self.cuenta_nombre.clear()
-        self.cuenta_saldo_inicial.setText("0.00")
+        self._cancelar_edicion_cuenta()
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
+
+    def _iniciar_edicion_cuenta(self) -> None:
+        if self._id_cuenta_seleccionada() is None:
+            return
+        self._cargar_cuenta_seleccionada()
+        self.cuenta_nombre.setFocus()
+        self.cuenta_nombre.selectAll()
+
+    def _cancelar_edicion_cuenta(self) -> None:
+        self.tabla_cuentas.clearSelection()
+        self.tabla_cuentas.setCurrentCell(-1, -1)
+        self.cuenta_nombre.clear()
+        self.cuenta_saldo_inicial.limpiar_monto()
+        self.cuenta_activa.setChecked(True)
+        self.etiqueta_modo_cuenta.setText("Modo: Crear nueva cuenta")
 
     def _id_cuenta_seleccionada(self) -> int | None:
         fila = self.tabla_cuentas.currentRow()
@@ -241,7 +324,7 @@ class VistaCuentasCategorias(QWidget):
                 str(self.cuenta_ambito.currentData()),
                 codigo_moneda,
                 self.cuenta_activa.isChecked(),
-                saldo_inicial=self.cuenta_saldo_inicial.text().strip() or "0.00",
+                saldo_inicial=self.cuenta_saldo_inicial.texto_canonico(),
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
@@ -298,8 +381,9 @@ class VistaCuentasCategorias(QWidget):
         indice_moneda = self.cuenta_moneda.findData(self.tabla_cuentas.item(fila, 4).text())
         if indice_moneda >= 0:
             self.cuenta_moneda.setCurrentIndex(indice_moneda)
-        self.cuenta_saldo_inicial.setText(self.tabla_cuentas.item(fila, 5).text())
+        self.cuenta_saldo_inicial.establecer_valor(self.tabla_cuentas.item(fila, 5).text())
         self.cuenta_activa.setChecked(self.tabla_cuentas.item(fila, 7).text() == "Activa")
+        self.etiqueta_modo_cuenta.setText(f"✎ Editando cuenta: {self.tabla_cuentas.item(fila, 1).text()}")
 
     # ------------------------------------------------------------------
     # Categorías
@@ -309,12 +393,22 @@ class VistaCuentasCategorias(QWidget):
             Qt.Orientation.Vertical,
             self.gestor_ajustes,
             "cuentas_divisor_categorias",
-            [220, 310],
+            [270, 290],
         )
         superior = QWidget()
         lay_sup = QVBoxLayout(superior)
         formulario = QFormLayout()
+        self.categoria_plantilla = QComboBox()
+        self.categoria_plantilla.addItem("— Escribir libremente o elegir sugerencia —", None)
+        for plantilla in listar_plantillas_categorias():
+            self.categoria_plantilla.addItem(
+                f"{plantilla.nombre} ({plantilla.ambito.capitalize()} · {plantilla.flujo.capitalize()})",
+                plantilla,
+            )
+        self.categoria_plantilla.currentIndexChanged.connect(self._aplicar_plantilla_categoria)
+
         self.categoria_nombre = QLineEdit()
+        self.categoria_nombre.setPlaceholderText("Cualquier nombre de categoría que desees…")
         self.categoria_flujo = QComboBox()
         for valor, texto in OPCIONES_FLUJO_CATEGORIA:
             self.categoria_flujo.addItem(texto, valor)
@@ -322,30 +416,43 @@ class VistaCuentasCategorias(QWidget):
         self.categoria_ambito.addItem("Personal", "personal")
         self.categoria_ambito.addItem("Negocio", "negocio")
         self.categoria_grupo = QComboBox()
+        self.categoria_grupo.setEditable(True)
         for valor, texto in OPCIONES_GRUPO_PRESUPUESTO:
             self.categoria_grupo.addItem(texto, valor)
-        self.categoria_presupuesto = QLineEdit("0.00")
-        self.categoria_dia = QSpinBox()
-        self.categoria_dia.setRange(0, 31)
-        self.categoria_dia.setSpecialValueText("Sin vencimiento")
-        formulario.addRow("Nombre", self.categoria_nombre)
+        self.categoria_moneda = QComboBox()
+        self.categoria_presupuesto = CampoMontoContable(decimales=obtener_decimales_monto_ui())
+        self.categoria_recurrencia = SelectorRecurrenciaCategoria()
+
+        formulario.addRow("Sugerencia rápida", self.categoria_plantilla)
+        formulario.addRow("Nombre libre", self.categoria_nombre)
         formulario.addRow("Flujo", self.categoria_flujo)
         formulario.addRow("Ámbito", self.categoria_ambito)
-        formulario.addRow("Grupo de presupuesto", self.categoria_grupo)
+        formulario.addRow("Grupo / clasificación libre", self.categoria_grupo)
+        formulario.addRow("Divisa asignada", self.categoria_moneda)
         formulario.addRow("Presupuesto mensual", self.categoria_presupuesto)
-        formulario.addRow("Día de vencimiento (pago fijo)", self.categoria_dia)
+        formulario.addRow("Recurrencia / día fijo", self.categoria_recurrencia)
         lay_sup.addLayout(formulario)
+
+        self.etiqueta_modo_categoria = QLabel("Modo: Crear nueva categoría")
+        self.etiqueta_modo_categoria.setStyleSheet("font-size: 11px; font-weight: 600;")
+        lay_sup.addWidget(self.etiqueta_modo_categoria)
 
         fila = QHBoxLayout()
         self.boton_categoria_agregar = QPushButton("Crear categoría")
+        self.boton_categoria_editar = QPushButton("Editar seleccionada")
+        self.boton_categoria_cancelar = QPushButton("Cancelar edición")
         self.boton_categoria_guardar = QPushButton("Guardar cambios")
         self.boton_categoria_eliminar = QPushButton("Eliminar categoría")
         self.boton_categoria_agregar.clicked.connect(self._crear_categoria)
+        self.boton_categoria_editar.clicked.connect(self._iniciar_edicion_categoria)
+        self.boton_categoria_cancelar.clicked.connect(self._cancelar_edicion_categoria)
         self.boton_categoria_guardar.clicked.connect(self._guardar_categoria)
         self.boton_categoria_eliminar.clicked.connect(self._eliminar_categoria)
+        fila.addWidget(self.boton_categoria_eliminar)
         fila.addStretch(1)
         for boton in (
-            self.boton_categoria_eliminar,
+            self.boton_categoria_editar,
+            self.boton_categoria_cancelar,
             self.boton_categoria_guardar,
             self.boton_categoria_agregar,
         ):
@@ -353,30 +460,92 @@ class VistaCuentasCategorias(QWidget):
         lay_sup.addLayout(fila)
 
         self.tabla_categorias = crear_tabla_sola_seleccion(
-            ["ID", "Nombre", "Flujo", "Ámbito", "Grupo", "Presupuesto mensual", "Día de vencimiento"]
+            [
+                "ID",
+                "Nombre",
+                "Flujo",
+                "Ámbito",
+                "Grupo",
+                "Divisa",
+                "Presupuesto mensual",
+                "Recurrencia",
+            ]
         )
         self.tabla_categorias.setColumnHidden(0, True)
         self.tabla_categorias.itemSelectionChanged.connect(self._cargar_categoria_seleccionada)
+        self.tabla_categorias.cellDoubleClicked.connect(lambda _f, _c: self._iniciar_edicion_categoria())
         divisor.addWidget(superior)
         divisor.addWidget(self.tabla_categorias)
         return divisor
 
+    def _aplicar_plantilla_categoria(self) -> None:
+        plantilla = self.categoria_plantilla.currentData()
+        if plantilla is None:
+            return
+        self.categoria_nombre.setText(plantilla.nombre)
+        idx_flujo = self.categoria_flujo.findData(plantilla.flujo)
+        if idx_flujo >= 0:
+            self.categoria_flujo.setCurrentIndex(idx_flujo)
+        idx_amb = self.categoria_ambito.findData(plantilla.ambito)
+        if idx_amb >= 0:
+            self.categoria_ambito.setCurrentIndex(idx_amb)
+        idx_grp = self.categoria_grupo.findData(plantilla.grupo_presupuesto)
+        if idx_grp >= 0:
+            self.categoria_grupo.setCurrentIndex(idx_grp)
+        else:
+            self.categoria_grupo.setCurrentText(plantilla.grupo_presupuesto)
+
+    def _valor_grupo_categoria(self) -> str:
+        texto = self.categoria_grupo.currentText().strip()
+        indice = self.categoria_grupo.findText(texto)
+        if indice >= 0:
+            dato = self.categoria_grupo.itemData(indice)
+            if dato:
+                return str(dato).strip().lower()
+        return texto.lower() or "necesidad"
+
     def _crear_categoria(self) -> None:
         try:
+            frec, dia, mes = self.categoria_recurrencia.obtener_recurrencia()
+            codigo_moneda = (
+                str(self.categoria_moneda.currentData() or self.categoria_moneda.currentText())
+                .strip()
+                .upper()
+                or None
+            )
             self.servicio_finanzas.agregar_categoria(
                 self.categoria_nombre.text(),
                 str(self.categoria_flujo.currentData()),
                 str(self.categoria_ambito.currentData()),
-                str(self.categoria_grupo.currentData()),
-                self.categoria_presupuesto.text().strip() or "0.00",
-                self.categoria_dia.value() or None,
+                self._valor_grupo_categoria(),
+                self.categoria_presupuesto.texto_canonico(),
+                dia,
+                codigo_moneda=codigo_moneda,
+                frecuencia_recurrencia=frec,
+                mes_recurrencia=mes,
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
             return
-        self.categoria_nombre.clear()
+        self._cancelar_edicion_categoria()
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
+
+    def _iniciar_edicion_categoria(self) -> None:
+        if self._id_categoria_seleccionada() is None:
+            return
+        self._cargar_categoria_seleccionada()
+        self.categoria_nombre.setFocus()
+        self.categoria_nombre.selectAll()
+
+    def _cancelar_edicion_categoria(self) -> None:
+        self.tabla_categorias.clearSelection()
+        self.tabla_categorias.setCurrentCell(-1, -1)
+        self.categoria_plantilla.setCurrentIndex(0)
+        self.categoria_nombre.clear()
+        self.categoria_presupuesto.limpiar_monto()
+        self.categoria_recurrencia.limpiar()
+        self.etiqueta_modo_categoria.setText("Modo: Crear nueva categoría")
 
     def _id_categoria_seleccionada(self) -> int | None:
         fila = self.tabla_categorias.currentRow()
@@ -390,14 +559,24 @@ class VistaCuentasCategorias(QWidget):
         if id_categoria is None:
             return
         try:
+            frec, dia, mes = self.categoria_recurrencia.obtener_recurrencia()
+            codigo_moneda = (
+                str(self.categoria_moneda.currentData() or self.categoria_moneda.currentText())
+                .strip()
+                .upper()
+                or None
+            )
             self.servicio_finanzas.editar_categoria(
                 id_categoria,
                 self.categoria_nombre.text(),
                 str(self.categoria_flujo.currentData()),
                 str(self.categoria_ambito.currentData()),
-                str(self.categoria_grupo.currentData()),
-                self.categoria_presupuesto.text().strip() or "0.00",
-                self.categoria_dia.value() or None,
+                self._valor_grupo_categoria(),
+                self.categoria_presupuesto.texto_canonico(),
+                dia,
+                codigo_moneda=codigo_moneda,
+                frecuencia_recurrencia=frec,
+                mes_recurrencia=mes,
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
@@ -414,29 +593,44 @@ class VistaCuentasCategorias(QWidget):
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
             return
+        self._cancelar_edicion_categoria()
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
 
     def _cargar_categoria_seleccionada(self) -> None:
         fila = self.tabla_categorias.currentRow()
-        if fila < 0:
+        if fila < 0 or self.tabla_categorias.item(fila, 0) is None:
             return
+        meta = self.tabla_categorias.item(fila, 0).data(Qt.ItemDataRole.UserRole)
+        if not isinstance(meta, tuple) or len(meta) < 7:
+            return
+        flujo_val, ambito_val, grupo_val, moneda_val, frec_val, dia_val, mes_val = meta
         self.categoria_nombre.setText(self.tabla_categorias.item(fila, 1).text())
-        for selector, columna in (
-            (self.categoria_flujo, 2),
-            (self.categoria_grupo, 4),
-        ):
-            texto = self.tabla_categorias.item(fila, columna).text()
-            for indice in range(selector.count()):
-                if selector.itemText(indice) == texto:
-                    selector.setCurrentIndex(indice)
-                    break
-        self.categoria_ambito.setCurrentIndex(
-            0 if self.tabla_categorias.item(fila, 3).text() == "Personal" else 1
+        idx_flujo = self.categoria_flujo.findData(flujo_val)
+        if idx_flujo >= 0:
+            self.categoria_flujo.setCurrentIndex(idx_flujo)
+        idx_amb = self.categoria_ambito.findData(ambito_val)
+        if idx_amb >= 0:
+            self.categoria_ambito.setCurrentIndex(idx_amb)
+        idx_grp = self.categoria_grupo.findData(grupo_val)
+        if idx_grp >= 0:
+            self.categoria_grupo.setCurrentIndex(idx_grp)
+        else:
+            self.categoria_grupo.setCurrentText(str(grupo_val))
+        idx_mon = self.categoria_moneda.findData(moneda_val)
+        if idx_mon >= 0:
+            self.categoria_moneda.setCurrentIndex(idx_mon)
+        else:
+            self.categoria_moneda.setCurrentText(str(moneda_val))
+        self.categoria_presupuesto.establecer_valor(self.tabla_categorias.item(fila, 6).text())
+        self.categoria_recurrencia.establecer_recurrencia(
+            str(frec_val),
+            int(dia_val) or None,
+            int(mes_val) or None,
         )
-        self.categoria_presupuesto.setText(self.tabla_categorias.item(fila, 5).text())
-        dia_texto = self.tabla_categorias.item(fila, 6).text()
-        self.categoria_dia.setValue(int(dia_texto) if dia_texto.isdigit() else 0)
+        self.etiqueta_modo_categoria.setText(
+            f"✎ Editando categoría: {self.tabla_categorias.item(fila, 1).text()}"
+        )
 
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = ambito
@@ -457,12 +651,18 @@ class VistaCuentasCategorias(QWidget):
             f"saldo {formatear_dinero(impuestos['saldo_impuesto'], simbolo_princ)}"
         )
 
+        dec = obtener_decimales_monto_ui()
+        self.cuenta_saldo_inicial.actualizar_decimales(dec)
+        self.categoria_presupuesto.actualizar_decimales(dec)
+
         mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
         self.cuenta_moneda.clear()
+        self.categoria_moneda.clear()
         self.tabla_monedas.setRowCount(0)
         for moneda in self.servicio_finanzas.listar_monedas():
             codigo = str(moneda["codigo"])
             self.cuenta_moneda.addItem(f"{codigo} ({moneda['simbolo']})", codigo)
+            self.categoria_moneda.addItem(f"{codigo} ({moneda['simbolo']})", codigo)
             indice = self.tabla_monedas.rowCount()
             self.tabla_monedas.insertRow(indice)
             valores = (
@@ -485,7 +685,7 @@ class VistaCuentasCategorias(QWidget):
                 ETIQUETAS_TIPO_CUENTA.get(str(fila["tipo"]), str(fila["tipo"])),
                 str(fila["ambito"]).capitalize(),
                 str(fila["codigo_moneda"]),
-                str(fila["saldo_inicial"]),
+                formatear_monto_contable(fila["saldo_inicial"], dec),
                 formatear_dinero_mapa(
                     fila["saldo_actual"], str(fila["codigo_moneda"]), mapa_monedas
                 ),
@@ -494,21 +694,36 @@ class VistaCuentasCategorias(QWidget):
             for columna, texto in enumerate(valores):
                 self.tabla_cuentas.setItem(indice, columna, QTableWidgetItem(texto))
 
+        codigo_princ = str(principal["codigo"]).upper()
         self.tabla_categorias.setRowCount(0)
         for categoria in self.servicio_finanzas.listar_categorias(ambito=ambito):
             indice = self.tabla_categorias.rowCount()
             self.tabla_categorias.insertRow(indice)
+            flujo_raw = str(categoria["flujo"])
+            ambito_raw = str(categoria["ambito"])
+            grupo_raw = str(categoria["grupo_presupuesto"])
+            moneda_raw = str(categoria["codigo_moneda"] or codigo_princ).strip().upper()
+            frec_raw = str(categoria["frecuencia_recurrencia"] or "ninguna")
+            dia_raw = int(categoria["dia_vencimiento"] or 0)
+            mes_raw = int(categoria["mes_recurrencia"] or 0)
             valores = (
                 str(categoria["id"]),
                 str(categoria["nombre"]),
-                ETIQUETAS_FLUJO.get(str(categoria["flujo"]), str(categoria["flujo"])),
-                str(categoria["ambito"]).capitalize(),
-                ETIQUETAS_GRUPO.get(str(categoria["grupo_presupuesto"]), str(categoria["grupo_presupuesto"])),
-                str(categoria["presupuesto_mensual"]),
-                str(categoria["dia_vencimiento"] or ""),
+                ETIQUETAS_FLUJO.get(flujo_raw, flujo_raw.capitalize()),
+                ambito_raw.capitalize(),
+                ETIQUETAS_GRUPO.get(grupo_raw, grupo_raw.capitalize()),
+                moneda_raw,
+                formatear_monto_contable(categoria["presupuesto_mensual"], dec),
+                describir_recurrencia_categoria(frec_raw, dia_raw or None, mes_raw or None),
             )
             for columna, texto in enumerate(valores):
-                self.tabla_categorias.setItem(indice, columna, QTableWidgetItem(texto))
+                item = QTableWidgetItem(texto)
+                if columna == 0:
+                    item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        (flujo_raw, ambito_raw, grupo_raw, moneda_raw, frec_raw, dia_raw, mes_raw),
+                    )
+                self.tabla_categorias.setItem(indice, columna, item)
 
 
 __all__ = ["VistaCuentasCategorias"]

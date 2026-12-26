@@ -8,6 +8,7 @@ QPrinter, y respaldos transaccionales compatibles con bóveda cifrada en RAM.
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import html
@@ -17,13 +18,16 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtGui import QGuiApplication, QPageSize, QTextDocument
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtGui import QGuiApplication, QImage, QPageSize, QTextDocument
 from PySide6.QtPrintSupport import QPrinter
 
+from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
     GestorBaseDatos,
     convertir_a_decimal,
     convertir_tasa_decimal,
+    formatear_monto_contable,
     formatear_texto_moneda,
 )
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
@@ -31,6 +35,37 @@ from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
 IDENTIFICADOR_PRODUCTO_ICS = "-//FDC Electronics Software//FDC-SKEMA//ES"
 COLUMNAS_CSV_REQUERIDAS = ("fecha", "tipo", "monto")
+COLUMNAS_PLANTILLA_CSV_CUENTA = (
+    "fecha",
+    "tipo",
+    "monto",
+    "codigo_moneda",
+    "descripcion",
+    "categoria",
+    "referencia",
+    "medio_pago",
+    "estado_pago",
+    "conciliado",
+)
+COLUMNAS_ESTADO_CUENTA_CSV = (
+    "fecha",
+    "tipo",
+    "monto",
+    "codigo_moneda",
+    "descripcion",
+    "categoria",
+    "referencia",
+    "medio_pago",
+    "estado_pago",
+    "conciliado",
+    "entrada_cuenta",
+    "salida_cuenta",
+    "saldo_corrido",
+    "cuenta_origen",
+    "cuenta_destino",
+)
+ALIAS_TIPO_INGRESO = ("ingreso", "entrada", "credito", "crédito", "abono", "+")
+ALIAS_TIPO_GASTO = ("gasto", "egreso", "salida", "debito", "débito", "cargo", "-")
 COLUMNAS_CSV_SOPORTADAS = (
     "fecha",
     "tipo",
@@ -122,29 +157,140 @@ class ServicioArchivos:
         valor: object,
         codigo_moneda: str,
         mapa_monedas: dict[str, dict[str, object]],
+        decimales: int = 2,
     ) -> str:
         datos = mapa_monedas.get(codigo_moneda.strip().upper(), {})
         simbolo = str(datos.get("simbolo") or codigo_moneda)
-        monto = convertir_a_decimal(str(valor))
-        return f"{simbolo} {monto}"
+        monto_txt = formatear_monto_contable(str(valor), decimales)
+        return f"{simbolo} {monto_txt}"
+
+    @staticmethod
+    def _codificar_imagen_perfil_data_uri(ruta_imagen: str, lado_max: int = 88) -> str:
+        texto_ruta = str(ruta_imagen or "").strip()
+        if not texto_ruta:
+            return ""
+        archivo = Path(texto_ruta)
+        if not archivo.is_file():
+            return ""
+        imagen = QImage(str(archivo))
+        if imagen.isNull():
+            return ""
+        escalada = imagen.scaled(
+            lado_max,
+            lado_max,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        arreglo = QByteArray()
+        buffer = QBuffer(arreglo)
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+            return ""
+        ok = escalada.save(buffer, "PNG")
+        buffer.close()
+        if not ok or arreglo.isEmpty():
+            return ""
+        codificado = base64.b64encode(bytes(arreglo)).decode("ascii")
+        return f"data:image/png;base64,{codificado}"
+
+    @staticmethod
+    def _resolver_datos_perfil(
+        ambito: str | None,
+        datos_perfil: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        if datos_perfil is not None:
+            return {str(k): str(v or "") for k, v in datos_perfil.items()}
+        if ambito in ("personal", "negocio"):
+            try:
+                return GestorAjustes().obtener_datos_perfil(ambito)
+            except OSError:
+                return {}
+        return {}
+
+    def _construir_encabezado_pdf_html(
+        self,
+        titulo_reporte: str,
+        subtitulo: str,
+        ambito: str | None = None,
+        datos_perfil: dict[str, str] | None = None,
+    ) -> str:
+        perfil = self._resolver_datos_perfil(ambito, datos_perfil)
+        nombre_perfil = perfil.get("nombre", "").strip()
+        identificacion = perfil.get("identificacion", "").strip()
+        contacto = perfil.get("contacto", "").strip()
+        data_uri = self._codificar_imagen_perfil_data_uri(perfil.get("ruta_imagen", ""))
+
+        if not nombre_perfil and not data_uri:
+            return (
+                f"<h1>{html.escape(titulo_reporte)}</h1>"
+                f"<p class='sub'>{subtitulo}</p>"
+            )
+
+        celda_img = (
+            f"<td style='border:none; width:58px; vertical-align:middle; padding:0 8px 0 0;'>"
+            f"<img src='{data_uri}' width='52' height='52' /></td>"
+            if data_uri
+            else ""
+        )
+        detalles: list[str] = []
+        if identificacion:
+            detalles.append(html.escape(identificacion))
+        if contacto:
+            detalles.append(html.escape(contacto))
+        bloque_detalles = (
+            f"<br/><span style='font-size:8pt; color:#475569;'>{' &nbsp;|&nbsp; '.join(detalles)}</span>"
+            if detalles
+            else ""
+        )
+        etiqueta_tipo = html.escape(perfil.get("etiqueta_ambito", ""))
+        etiqueta_sup = (
+            f"<span style='font-size:7.5pt; color:#0284c7; font-weight:bold;'>{etiqueta_tipo.upper()}</span><br/>"
+            if etiqueta_tipo
+            else ""
+        )
+        return (
+            "<table style='width:100%; border-collapse:collapse; border-bottom:1.5px solid #cbd5e1; margin-bottom:10px;'>"
+            "<tr>"
+            f"{celda_img}"
+            "<td style='border:none; vertical-align:middle; padding:0 6px 6px 0;'>"
+            f"{etiqueta_sup}"
+            f"<span style='font-size:12pt; font-weight:bold; color:#0f172a;'>{html.escape(nombre_perfil)}</span>"
+            f"{bloque_detalles}"
+            "</td>"
+            "<td style='border:none; text-align:right; vertical-align:middle; padding:0 0 6px 8px;'>"
+            f"<span style='font-size:12.5pt; font-weight:bold; color:#0f172a;'>{html.escape(titulo_reporte)}</span><br/>"
+            f"<span style='font-size:8pt; color:#475569;'>{subtitulo}</span>"
+            "</td>"
+            "</tr>"
+            "</table>"
+        )
 
     def exportar_movimientos_pdf(
         self,
         ruta_destino: Path,
         ambito: str | None = None,
         filtros: dict[str, object] | None = None,
+        decimales: int = 2,
+        datos_perfil: dict[str, str] | None = None,
     ) -> int:
         criterios = dict(filtros or {})
         if ambito and "ambito" not in criterios:
             criterios["ambito"] = ambito
         filas = self.servicio_finanzas.listar_movimientos(criterios or None)
         mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
-        etiqueta_ambito = html.escape((ambito or "Todos los ámbitos").capitalize())
+        etiqueta_ambito = html.escape((ambito or "Consolidado").capitalize())
+        encabezado_html = self._construir_encabezado_pdf_html(
+            "FDC-SKEMA · Reporte de Movimientos",
+            f"Ámbito: {etiqueta_ambito} &nbsp;|&nbsp; Generado: {date.today().isoformat()} &nbsp;|&nbsp; Total registros: {len(filas)}",
+            ambito=ambito,
+            datos_perfil=datos_perfil,
+        )
 
         filas_html: list[str] = []
         for fila in filas:
             moneda = str(fila["codigo_moneda"])
-            monto_txt = self._formatear_monto_con_simbolo(fila["monto"], moneda, mapa_monedas)
+            monto_txt = self._formatear_monto_con_simbolo(
+                fila["monto"], moneda, mapa_monedas, decimales=decimales
+            )
             filas_html.append(
                 "<tr>"
                 f"<td>{html.escape(str(fila['fecha']))}</td>"
@@ -175,8 +321,7 @@ class ServicioArchivos:
         </style>
         </head>
         <body>
-            <h1>FDC-SKEMA · Reporte de Movimientos</h1>
-            <p class="sub">Ámbito: {etiqueta_ambito} &nbsp;|&nbsp; Generado: {date.today().isoformat()} &nbsp;|&nbsp; Total registros: {len(filas)}</p>
+            {encabezado_html}
             <table>
                 <thead>
                     <tr>
@@ -203,6 +348,8 @@ class ServicioArchivos:
         anio: int,
         mes: int,
         ambito: str | None = None,
+        decimales: int = 2,
+        datos_perfil: dict[str, str] | None = None,
     ) -> Path:
         tablero = self.servicio_finanzas.obtener_resumen_tablero(anio, mes, ambito)
         saldos = self.servicio_finanzas.obtener_saldos_cuentas(ambito)
@@ -224,7 +371,7 @@ class ServicioArchivos:
             f"<td>{html.escape(str(s['nombre']))}</td>"
             f"<td>{html.escape(str(s['tipo']).capitalize())}</td>"
             f"<td>{html.escape(str(s['codigo_moneda']))}</td>"
-            f"<td style='text-align:right;'>{html.escape(str(s['simbolo_moneda']))} {s['saldo_actual']}</td>"
+            f"<td style='text-align:right;'>{html.escape(str(s['simbolo_moneda']))} {html.escape(formatear_monto_contable(s['saldo_actual'], decimales))}</td>"
             "</tr>"
             for s in saldos
         ) or "<tr><td colspan='4'>Sin cuentas registradas.</td></tr>"
@@ -232,9 +379,9 @@ class ServicioArchivos:
         filas_presupuesto = "".join(
             "<tr>"
             f"<td>{html.escape(str(e['categoria']))}</td>"
-            f"<td style='text-align:right;'>{simbolo} {e['presupuesto']}</td>"
-            f"<td style='text-align:right;'>{simbolo} {e['gastado']}</td>"
-            f"<td style='text-align:right;'>{e['porcentaje']} %</td>"
+            f"<td style='text-align:right;'>{simbolo} {html.escape(formatear_monto_contable(e['presupuesto'], decimales))}</td>"
+            f"<td style='text-align:right;'>{simbolo} {html.escape(formatear_monto_contable(e['gastado'], decimales))}</td>"
+            f"<td style='text-align:right;'>{html.escape(formatear_monto_contable(e['porcentaje'], 2))} %</td>"
             "</tr>"
             for e in tablero["ejecucion_presupuestaria"]
             if convertir_a_decimal(str(e["presupuesto"])) > Decimal("0.00")
@@ -247,12 +394,18 @@ class ServicioArchivos:
             f"<td>{html.escape(str(f['tipo']).capitalize())}</td>"
             f"<td>{html.escape(str(f['cuenta_origen_nombre'] or '—'))}</td>"
             f"<td>{html.escape(str(f['categoria_nombre'] or '—'))}</td>"
-            f"<td style='text-align:right;'>{html.escape(self._formatear_monto_con_simbolo(f['monto'], str(f['codigo_moneda']), mapa_monedas))}</td>"
+            f"<td style='text-align:right;'>{html.escape(self._formatear_monto_con_simbolo(f['monto'], str(f['codigo_moneda']), mapa_monedas, decimales=decimales))}</td>"
             f"<td>{html.escape(str(f['descripcion'] or ''))}</td>"
             "</tr>"
             for f in movimientos
         ) or "<tr><td colspan='6'>Sin movimientos en este periodo.</td></tr>"
 
+        encabezado_html = self._construir_encabezado_pdf_html(
+            "FDC-SKEMA · Reporte Financiero",
+            f"{nombre_mes} de {anio} &nbsp;|&nbsp; Ámbito: {etiqueta_ambito} &nbsp;|&nbsp; Moneda base: {moneda} ({simbolo})",
+            ambito=ambito,
+            datos_perfil=datos_perfil,
+        )
         contenido_html = f"""
         <html>
         <head>
@@ -269,22 +422,21 @@ class ServicioArchivos:
         </style>
         </head>
         <body>
-            <h1>FDC-SKEMA · Reporte Financiero</h1>
-            <p class="sub">{nombre_mes} de {anio} &nbsp;|&nbsp; Ámbito: {etiqueta_ambito} &nbsp;|&nbsp; Moneda base: {moneda} ({simbolo})</p>
+            {encabezado_html}
 
             <table class="resumen">
                 <tr>
-                    <td>Ingresos<br/><span class="kpi">{simbolo} {tablero['ingresos']}</span></td>
-                    <td>Gastos<br/><span class="kpi">{simbolo} {tablero['gastos']}</span></td>
-                    <td>Flujo neto<br/><span class="kpi">{simbolo} {tablero['ahorro_neto']}</span></td>
-                    <td>Liquidez cuentas<br/><span class="kpi">{simbolo} {tablero['liquidez_cuentas']}</span></td>
-                    <td>Patrimonio neto<br/><span class="kpi">{simbolo} {tablero['patrimonio_neto']}</span></td>
+                    <td>Ingresos<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(tablero['ingresos'], decimales))}</span></td>
+                    <td>Gastos<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(tablero['gastos'], decimales))}</span></td>
+                    <td>Flujo neto<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(tablero['ahorro_neto'], decimales))}</span></td>
+                    <td>Liquidez cuentas<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(tablero['liquidez_cuentas'], decimales))}</span></td>
+                    <td>Patrimonio neto<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(tablero['patrimonio_neto'], decimales))}</span></td>
                 </tr>
             </table>
 
             <p class="sub" style="margin-top:8px;">
-                Pendientes por cobrar: {simbolo} {tablero['pendientes_cobrar']} &nbsp;|&nbsp;
-                Pendientes por pagar: {simbolo} {tablero['pendientes_pagar']} &nbsp;|&nbsp;
+                Pendientes por cobrar: {simbolo} {html.escape(formatear_monto_contable(tablero['pendientes_cobrar'], decimales))} &nbsp;|&nbsp;
+                Pendientes por pagar: {simbolo} {html.escape(formatear_monto_contable(tablero['pendientes_pagar'], decimales))} &nbsp;|&nbsp;
                 Registros pendientes: {tablero['cantidad_pendientes']}
             </p>
 
@@ -309,6 +461,152 @@ class ServicioArchivos:
         </html>
         """
         return self._renderizar_html_a_pdf(contenido_html, Path(ruta_destino))
+
+    def exportar_estado_cuenta_pdf(
+        self,
+        ruta_destino: Path,
+        id_cuenta: int,
+        desde: str | None = None,
+        hasta: str | None = None,
+        incluir_pendientes: bool = False,
+        decimales: int = 2,
+        datos_perfil: dict[str, str] | None = None,
+    ) -> Path:
+        estado = self.servicio_finanzas.obtener_estado_cuenta(
+            id_cuenta,
+            desde=desde,
+            hasta=hasta,
+            incluir_pendientes=incluir_pendientes,
+        )
+        cuenta = estado["cuenta"]
+        simbolo = html.escape(str(cuenta["simbolo_moneda"]))
+        codigo = html.escape(str(cuenta["codigo_moneda"]))
+        nombre_cuenta = html.escape(str(cuenta["nombre"]))
+        ambito_cuenta = str(cuenta["ambito"])
+        rango = (
+            f"{estado['desde']} al {estado['hasta']}"
+            if (estado["desde"] and estado["hasta"])
+            else (
+                f"Desde {estado['desde']}"
+                if estado["desde"]
+                else (f"Hasta {estado['hasta']}" if estado["hasta"] else "Historial completo")
+            )
+        )
+        encabezado_html = self._construir_encabezado_pdf_html(
+            f"Estado de Cuenta · {str(cuenta['nombre'])}",
+            f"Cuenta {str(cuenta['tipo']).capitalize()} ({str(cuenta['codigo_moneda'])}) &nbsp;|&nbsp; Periodo: {rango} &nbsp;|&nbsp; Generado: {date.today().isoformat()}",
+            ambito=ambito_cuenta,
+            datos_perfil=datos_perfil,
+        )
+
+        filas_html: list[str] = []
+        for linea in estado["lineas"]:
+            entrada = convertir_a_decimal(linea["entrada"])
+            salida = convertir_a_decimal(linea["salida"])
+            txt_entrada = (
+                f"{simbolo} {html.escape(formatear_monto_contable(entrada, decimales))}"
+                if entrada > Decimal("0.00")
+                else "—"
+            )
+            txt_salida = (
+                f"{simbolo} {html.escape(formatear_monto_contable(salida, decimales))}"
+                if salida > Decimal("0.00")
+                else "—"
+            )
+            marca_conc = "✓" if linea["conciliado"] else "—"
+            filas_html.append(
+                "<tr>"
+                f"<td>{html.escape(str(linea['fecha']))}</td>"
+                f"<td style='text-align:center;'>{marca_conc}</td>"
+                f"<td>{html.escape(str(linea['detalle_movimiento']))}</td>"
+                f"<td>{html.escape(str(linea['categoria_nombre'] or '—'))}</td>"
+                f"<td>{html.escape(str(linea['referencia'] or '—'))}</td>"
+                f"<td style='text-align:right; color:#065f46;'>{txt_entrada}</td>"
+                f"<td style='text-align:right; color:#991b1b;'>{txt_salida}</td>"
+                f"<td style='text-align:right; font-weight:bold;'>{simbolo} {html.escape(formatear_monto_contable(linea['saldo_corrido'], decimales))}</td>"
+                "</tr>"
+            )
+        cuerpo = (
+            "".join(filas_html)
+            if filas_html
+            else "<tr><td colspan='8' style='text-align:center;'>Sin movimientos en el periodo seleccionado.</td></tr>"
+        )
+        contenido_html = f"""
+        <html>
+        <head>
+        <style>
+            body {{ font-family: sans-serif; font-size: 8.5pt; color: #111827; }}
+            h1 {{ font-size: 14pt; margin-bottom: 2px; color: #0f172a; }}
+            p.sub {{ font-size: 8pt; color: #475569; margin-top: 0; }}
+            table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
+            th {{ background-color: #e2e8f0; color: #0f172a; text-align: left; padding: 4px; border: 1px solid #cbd5e1; font-size: 7.5pt; }}
+            td {{ padding: 3.5px 4px; border: 1px solid #e2e8f0; font-size: 7.5pt; }}
+            table.resumen td {{ text-align: center; padding: 6px; background-color: #f8fafc; }}
+            .kpi {{ font-size: 10pt; font-weight: bold; color: #0f172a; }}
+        </style>
+        </head>
+        <body>
+            {encabezado_html}
+            <table class="resumen">
+                <tr>
+                    <td>Saldo apertura<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(estado['saldo_apertura'], decimales))}</span></td>
+                    <td>Ingresos / Entradas (+)<br/><span class="kpi" style="color:#065f46;">{simbolo} {html.escape(formatear_monto_contable(estado['total_ingresos'], decimales))}</span></td>
+                    <td>Egresos / Salidas (−)<br/><span class="kpi" style="color:#991b1b;">{simbolo} {html.escape(formatear_monto_contable(estado['total_egresos'], decimales))}</span></td>
+                    <td>Saldo final en libros<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(estado['saldo_final'], decimales))}</span></td>
+                    <td>Saldo conciliado<br/><span class="kpi">{simbolo} {html.escape(formatear_monto_contable(estado['saldo_conciliado'], decimales))}</span></td>
+                </tr>
+            </table>
+            <p class="sub" style="margin-top:6px;">
+                Cuenta: {nombre_cuenta} ({codigo}) &nbsp;|&nbsp;
+                Conciliados: {estado['cantidad_conciliados']} &nbsp;|&nbsp;
+                Por conciliar: {estado['cantidad_sin_conciliar']} ({simbolo} {html.escape(formatear_monto_contable(estado['neto_sin_conciliar'], decimales))})
+            </p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th style='text-align:center;'>✓</th>
+                        <th>Concepto</th>
+                        <th>Categoría</th>
+                        <th>Referencia</th>
+                        <th style='text-align:right;'>Entrada (+)</th>
+                        <th style='text-align:right;'>Salida (−)</th>
+                        <th style='text-align:right;'>Saldo corrido</th>
+                    </tr>
+                </thead>
+                <tbody>{cuerpo}</tbody>
+            </table>
+        </body>
+        </html>
+        """
+        return self._renderizar_html_a_pdf(contenido_html, Path(ruta_destino))
+
+    @staticmethod
+    def _normalizar_fecha_csv(texto: str) -> str:
+        limpio = str(texto or "").strip()
+        if not limpio:
+            raise ValueError("La fecha está vacía.")
+        for formato in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(limpio[:10], formato).date().isoformat()
+            except ValueError:
+                continue
+        raise ValueError(f"Formato de fecha inválido: {limpio}")
+
+    @staticmethod
+    def _normalizar_tipo_csv(texto: str) -> str:
+        limpio = str(texto or "").strip().lower()
+        if limpio in ALIAS_TIPO_INGRESO:
+            return "ingreso"
+        if limpio in ALIAS_TIPO_GASTO:
+            return "gasto"
+        if limpio == "transferencia":
+            return "transferencia"
+        return limpio
+
+    @staticmethod
+    def _valor_conciliado_csv(texto: str) -> bool:
+        return str(texto or "").strip().lower() in ("1", "si", "sí", "true", "conciliado", "✓")
 
     # ------------------------------------------------------------------
     # Deduplicación SHA-256 para CSV
@@ -416,16 +714,97 @@ class ServicioArchivos:
             "omitidos": int(resultado["duplicados"]) + int(resultado["omitidos"]),
         }
 
+    def generar_plantilla_csv_cuenta(
+        self,
+        ruta_destino: Path,
+        id_cuenta: int | None = None,
+    ) -> Path:
+        codigo_moneda = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]).upper()
+        if id_cuenta is not None:
+            for fila_cta in self.servicio_finanzas.listar_cuentas(solo_activas=False):
+                if int(fila_cta["id"]) == int(id_cuenta):
+                    codigo_moneda = str(fila_cta["codigo_moneda"]).strip().upper()
+                    break
+        hoy = date.today().isoformat()
+        destino = Path(ruta_destino)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        with destino.open("w", encoding="utf-8", newline="") as archivo:
+            escritor = csv.writer(archivo, delimiter=";")
+            escritor.writerow(COLUMNAS_PLANTILLA_CSV_CUENTA)
+            escritor.writerow(
+                [hoy, "ingreso", "1000.00", codigo_moneda, "Ejemplo depósito recibido", "Ingresos", "REF-001", "transferencia", "pagado", "no"]
+            )
+            escritor.writerow(
+                [hoy, "gasto", "125.50", codigo_moneda, "Ejemplo comisión o pago", "Operación", "REF-002", "transferencia", "pagado", "no"]
+            )
+        return destino
+
+    def exportar_estado_cuenta_csv(
+        self,
+        ruta_destino: Path,
+        id_cuenta: int,
+        desde: str | None = None,
+        hasta: str | None = None,
+        incluir_pendientes: bool = False,
+    ) -> int:
+        estado = self.servicio_finanzas.obtener_estado_cuenta(
+            id_cuenta,
+            desde=desde,
+            hasta=hasta,
+            incluir_pendientes=incluir_pendientes,
+        )
+        codigo_cta = str(estado["cuenta"]["codigo_moneda"])
+        destino = Path(ruta_destino)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        with destino.open("w", encoding="utf-8", newline="") as archivo:
+            escritor = csv.writer(archivo, delimiter=";")
+            escritor.writerow(COLUMNAS_ESTADO_CUENTA_CSV)
+            for linea in estado["lineas"]:
+                escritor.writerow(
+                    [
+                        linea["fecha"],
+                        linea["tipo"],
+                        formatear_texto_moneda(linea["monto_original"]),
+                        linea["codigo_moneda_original"] or codigo_cta,
+                        linea["descripcion"] or linea["detalle_movimiento"],
+                        linea["categoria_nombre"],
+                        linea["referencia"],
+                        linea["medio_pago"],
+                        linea["estado_pago"],
+                        "si" if linea["conciliado"] else "no",
+                        formatear_texto_moneda(linea["entrada"]),
+                        formatear_texto_moneda(linea["salida"]),
+                        formatear_texto_moneda(linea["saldo_corrido"]),
+                        linea["cuenta_origen_nombre"],
+                        linea["cuenta_destino_nombre"],
+                    ]
+                )
+        return len(estado["lineas"])
+
     def importar_movimientos_desde_csv(
         self,
         ruta: Path,
         id_cuenta_por_defecto: int | None = None,
+        forzar_cuenta_destino: bool = False,
+        crear_categorias_faltantes: bool = False,
     ) -> dict[str, object]:
         ruta_csv = Path(ruta)
         if not ruta_csv.exists():
             raise FileNotFoundError(f"No existe el archivo CSV: {ruta_csv}")
 
         mapa_cuentas, moneda_por_cuenta = self._mapa_cuentas()
+        ambito_por_cuenta = {
+            int(fila["id"]): str(fila["ambito"]).strip().lower()
+            for fila in self.servicio_finanzas.listar_cuentas(solo_activas=False)
+        }
+        mapa_categorias_ambito: dict[tuple[str, str, str], int] = {
+            (
+                str(fila["nombre"]).strip().lower(),
+                str(fila["ambito"]).strip().lower(),
+                str(fila["flujo"]).strip().lower(),
+            ): int(fila["id"])
+            for fila in self.servicio_finanzas.listar_categorias()
+        }
         mapa_categorias = self._mapa_categorias()
         mapa_contactos = self._mapa_contactos()
         mapa_inventario = self._mapa_inventario()
@@ -450,13 +829,24 @@ class ServicioArchivos:
                 str(clave).strip().lower().lstrip("\ufeff"): str(clave)
                 for clave in lector.fieldnames
             }
-            faltantes = [
-                columna for columna in COLUMNAS_CSV_REQUERIDAS if columna not in encabezados
-            ]
-            if faltantes:
-                raise ValueError(
-                    "Faltan columnas obligatorias en el CSV: " + ", ".join(faltantes)
+            if forzar_cuenta_destino:
+                tiene_fecha = "fecha" in encabezados
+                tiene_monto = "monto" in encabezados or (
+                    ("entrada" in encabezados or "ingreso" in encabezados)
+                    and ("salida" in encabezados or "egreso" in encabezados)
                 )
+                if not tiene_fecha or not tiene_monto:
+                    raise ValueError(
+                        "El extracto CSV debe incluir 'fecha' y 'monto' (o columnas entrada/salida)."
+                    )
+            else:
+                faltantes = [
+                    columna for columna in COLUMNAS_CSV_REQUERIDAS if columna not in encabezados
+                ]
+                if faltantes:
+                    raise ValueError(
+                        "Faltan columnas obligatorias en el CSV: " + ", ".join(faltantes)
+                    )
 
             for numero_fila, fila in enumerate(lector, start=2):
                 datos = {
@@ -465,15 +855,40 @@ class ServicioArchivos:
                 }
 
                 try:
-                    fecha = datos.get("fecha", "")
-                    date.fromisoformat(fecha)
-                    tipo = datos.get("tipo", "").lower()
-                    monto = convertir_a_decimal(datos.get("monto") or "0.00")
+                    fecha = self._normalizar_fecha_csv(datos.get("fecha", ""))
+                    if "monto" in datos and datos.get("monto"):
+                        monto_crudo = convertir_a_decimal(datos.get("monto"))
+                        tipo_bruto = datos.get("tipo", "")
+                        if not tipo_bruto and forzar_cuenta_destino:
+                            tipo = "gasto" if monto_crudo < Decimal("0.00") else "ingreso"
+                            monto = abs(monto_crudo)
+                        else:
+                            tipo = self._normalizar_tipo_csv(tipo_bruto)
+                            monto = abs(monto_crudo) if (forzar_cuenta_destino and tipo in ("ingreso", "gasto")) else monto_crudo
+                    elif forzar_cuenta_destino:
+                        ent_txt = datos.get("entrada") or datos.get("ingreso") or "0"
+                        sal_txt = datos.get("salida") or datos.get("egreso") or "0"
+                        ent_val = convertir_a_decimal(ent_txt)
+                        sal_val = convertir_a_decimal(sal_txt)
+                        if ent_val > Decimal("0.00"):
+                            tipo = "ingreso"
+                            monto = ent_val
+                        elif sal_val > Decimal("0.00"):
+                            tipo = "gasto"
+                            monto = sal_val
+                        else:
+                            raise ValueError("La fila no tiene monto en entrada ni salida.")
+                    else:
+                        tipo = self._normalizar_tipo_csv(datos.get("tipo", ""))
+                        monto = convertir_a_decimal(datos.get("monto") or "0.00")
+
                     if monto <= Decimal("0.00"):
                         raise ValueError("El monto debe ser mayor que cero.")
 
                     nombre_cuenta = datos.get("cuenta_origen", "")
-                    if nombre_cuenta:
+                    if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
+                        id_cuenta = int(id_cuenta_por_defecto)
+                    elif nombre_cuenta:
                         id_cuenta = mapa_cuentas.get(nombre_cuenta.lower())
                         if id_cuenta is None:
                             raise ValueError(
@@ -491,7 +906,8 @@ class ServicioArchivos:
                     )
                     descripcion = datos.get("descripcion", "")
                     estado_pago = datos.get("estado_pago", "").lower() or "pagado"
-                    ambito = datos.get("ambito", "").lower() or "personal"
+                    ambito_def = ambito_por_cuenta.get(id_cuenta, "personal") if forzar_cuenta_destino else "personal"
+                    ambito = datos.get("ambito", "").lower() or ambito_def
                     cantidad = convertir_a_decimal(datos.get("cantidad") or "1.00")
                     porcentaje_impuesto = convertir_a_decimal(
                         datos.get("porcentaje_impuesto") or "0.00"
@@ -506,19 +922,45 @@ class ServicioArchivos:
                     id_cuenta_destino = None
                     if tipo == "transferencia":
                         nombre_destino = datos.get("cuenta_destino", "")
-                        if not nombre_destino:
-                            raise ValueError("Una transferencia requiere cuenta de destino.")
-                        id_cuenta_destino = mapa_cuentas.get(nombre_destino.lower())
-                        if id_cuenta_destino is None:
-                            raise ValueError(
-                                f"cuenta de destino «{nombre_destino}» no encontrada."
-                            )
+                        if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
+                            id_dest_map = mapa_cuentas.get(nombre_destino.lower()) if nombre_destino else None
+                            id_orig_map = mapa_cuentas.get(nombre_cuenta.lower()) if nombre_cuenta else None
+                            if id_dest_map == int(id_cuenta_por_defecto) and id_orig_map is not None:
+                                id_cuenta = id_orig_map
+                                id_cuenta_destino = int(id_cuenta_por_defecto)
+                            elif id_dest_map is not None and id_dest_map != id_cuenta:
+                                id_cuenta_destino = id_dest_map
+                            else:
+                                tipo = "gasto"
+                                id_cuenta_destino = None
+                        else:
+                            if not nombre_destino:
+                                raise ValueError("Una transferencia requiere cuenta de destino.")
+                            id_cuenta_destino = mapa_cuentas.get(nombre_destino.lower())
+                            if id_cuenta_destino is None:
+                                raise ValueError(
+                                    f"cuenta de destino «{nombre_destino}» no encontrada."
+                                )
 
                     id_categoria = None
                     nombre_categoria = datos.get("categoria", "")
                     if nombre_categoria:
-                        id_categoria = mapa_categorias.get(nombre_categoria.lower())
-                        if id_categoria is None:
+                        flujo_cat = tipo if tipo in ("ingreso", "gasto", "transferencia") else "gasto"
+                        id_categoria = mapa_categorias_ambito.get(
+                            (nombre_categoria.lower(), ambito, flujo_cat)
+                        ) or mapa_categorias.get(nombre_categoria.lower())
+                        if id_categoria is None and crear_categorias_faltantes:
+                            id_categoria = self.servicio_finanzas.agregar_categoria(
+                                nombre=nombre_categoria,
+                                flujo=flujo_cat,
+                                ambito=ambito,
+                                codigo_moneda=codigo_moneda,
+                            )
+                            mapa_categorias[nombre_categoria.lower()] = id_categoria
+                            mapa_categorias_ambito[
+                                (nombre_categoria.lower(), ambito, flujo_cat)
+                            ] = id_categoria
+                        elif id_categoria is None:
                             raise ValueError(
                                 f"categoría «{nombre_categoria}» no encontrada."
                             )
@@ -551,7 +993,7 @@ class ServicioArchivos:
                         duplicados += 1
                         continue
 
-                    self.servicio_finanzas.agregar_movimiento(
+                    id_mov = self.servicio_finanzas.agregar_movimiento(
                         fecha=fecha,
                         tipo=tipo,
                         id_cuenta_origen=id_cuenta,
@@ -575,6 +1017,8 @@ class ServicioArchivos:
                         medio_pago=datos.get("medio_pago", ""),
                         referencia=datos.get("referencia", ""),
                     )
+                    if self._valor_conciliado_csv(datos.get("conciliado", "")):
+                        self.servicio_finanzas.cambiar_conciliacion_movimiento(id_mov, True)
                     importados += 1
                 except (ValueError, sqlite3.Error) as error:
                     omitidos += 1
@@ -892,6 +1336,8 @@ class ServicioArchivos:
 __all__ = [
     "COLUMNAS_CSV_REQUERIDAS",
     "COLUMNAS_CSV_SOPORTADAS",
+    "COLUMNAS_ESTADO_CUENTA_CSV",
+    "COLUMNAS_PLANTILLA_CSV_CUENTA",
     "IDENTIFICADOR_PRODUCTO_ICS",
     "ServicioArchivos",
 ]

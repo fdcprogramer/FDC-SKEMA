@@ -40,7 +40,7 @@ def peticion_json(
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "FDC-SKEMA-Publicador/0.1.0",
+        "User-Agent": "FDC-SKEMA-Publicador/0.1.1",
     }
     if datos is not None:
         cabeceras["Content-Type"] = "application/json"
@@ -70,13 +70,28 @@ def subir_activo(
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "FDC-SKEMA-Publicador/0.1.0",
+        "User-Agent": "FDC-SKEMA-Publicador/0.1.1",
         "Content-Type": "application/octet-stream",
         "Content-Length": str(len(contenido)),
     }
     solicitud = urllib.request.Request(url_final, data=contenido, headers=cabeceras, method="POST")
     with urllib.request.urlopen(solicitud, timeout=300) as respuesta:
         respuesta.read()
+
+
+def extraer_notas_version(texto_changelog: str, etiqueta: str) -> str:
+    """Extrae únicamente la sección ## [X.Y.Z] correspondiente a la etiqueta del lanzamiento."""
+    version = etiqueta.strip().lstrip("vV")
+    patron = re.compile(
+        rf"(?m)^##\s+\[?{re.escape(version)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+        re.DOTALL,
+    )
+    coincidencia = patron.search(texto_changelog)
+    if coincidencia:
+        bloque = coincidencia.group(0).strip()
+        if bloque:
+            return bloque
+    return texto_changelog.strip()
 
 
 def main() -> None:
@@ -103,7 +118,11 @@ def main() -> None:
     etiqueta = args.etiqueta.strip()
     titulo = args.titulo.strip() or f"FDC-SKEMA {etiqueta}"
     ruta_notas = Path(args.archivo_notas)
-    notas = ruta_notas.read_text(encoding="utf-8") if ruta_notas.exists() else f"Lanzamiento {etiqueta}."
+    if ruta_notas.exists():
+        notas_completas = ruta_notas.read_text(encoding="utf-8")
+        notas = extraer_notas_version(notas_completas, etiqueta)
+    else:
+        notas = f"Lanzamiento {etiqueta}."
 
     rutas_activos = [Path(p) for p in args.archivos]
     for ruta in rutas_activos:

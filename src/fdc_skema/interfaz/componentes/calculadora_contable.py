@@ -46,7 +46,8 @@ def _cuantizar(valor: Decimal, decimales: int) -> Decimal:
 
 def _formatear_decimal(valor: Decimal, decimales: int) -> str:
     cuantizado = _cuantizar(valor, decimales)
-    return f"{cuantizado:,.{max(0, min(8, int(decimales)))}f}"
+    texto = f"{cuantizado:,.{max(0, min(8, int(decimales)))}f}"
+    return texto.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def _parsear_numero_usuario(texto: str) -> Decimal:
@@ -87,15 +88,30 @@ def _tokenizar(expresion: str) -> list[_Token]:
         ch = normalizada[i]
         if ch.isdigit() or ch in (".", ","):
             inicio = i
-            punto_visto = ch in (".", ",")
             i += 1
             while i < largo and (normalizada[i].isdigit() or normalizada[i] in (".", ",")):
-                if normalizada[i] in (".", ","):
-                    if punto_visto:
-                        raise ErrorExpresionContable("Formato numérico con separador repetido.")
-                    punto_visto = True
                 i += 1
-            crudo = normalizada[inicio:i].replace(",", ".")
+            crudo_orig = normalizada[inicio:i]
+            if "," in crudo_orig and "." in crudo_orig:
+                if crudo_orig.rfind(",") > crudo_orig.rfind("."):
+                    if crudo_orig.count(",") > 1:
+                        raise ErrorExpresionContable("Formato numérico con separador repetido.")
+                    crudo = crudo_orig.replace(".", "").replace(",", ".")
+                else:
+                    if crudo_orig.count(".") > 1:
+                        raise ErrorExpresionContable("Formato numérico con separador repetido.")
+                    crudo = crudo_orig.replace(",", "")
+            elif "," in crudo_orig:
+                if crudo_orig.count(",") > 1:
+                    raise ErrorExpresionContable("Formato numérico con separador repetido.")
+                crudo = crudo_orig.replace(",", ".")
+            elif crudo_orig.count(".") > 1:
+                grupos = crudo_orig.split(".")
+                if not grupos[0].isdigit() or any(len(g) != 3 or not g.isdigit() for g in grupos[1:]):
+                    raise ErrorExpresionContable("Formato numérico con separador repetido.")
+                crudo = "".join(grupos)
+            else:
+                crudo = crudo_orig
             if crudo == ".":
                 raise ErrorExpresionContable("Separador decimal sin dígitos.")
             tokens.append(_Token("NUM", crudo))
@@ -550,7 +566,7 @@ class CalculadoraContable(QWidget):
 
             ("0", 6, 0, lambda: self._insertar("0"), ""),
             ("00", 6, 1, lambda: self._insertar("00"), ""),
-            (".", 6, 2, lambda: self._insertar("."), "Punto decimal"),
+            (",", 6, 2, lambda: self._insertar(","), "Coma decimal"),
             ("+", 6, 3, lambda: self._insertar("+"), "Suma"),
             ("=", 6, 4, self.evaluar, "Calcular resultado (Enter)"),
         ]

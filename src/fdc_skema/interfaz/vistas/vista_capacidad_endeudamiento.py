@@ -22,10 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.vistas._ayudantes import (
     crear_divisor_vista,
     crear_tabla_sola_seleccion,
     formatear_dinero_mapa,
+    obtener_decimales_monto_ui,
 )
 from fdc_skema.nucleo.base_datos import convertir_a_decimal
 
@@ -85,15 +87,17 @@ class VistaCapacidadEndeudamiento(QWidget):
 
         self.selector_moneda = QComboBox()
         self.selector_perfil = QComboBox()
-        self.campo_ingreso = QLineEdit("0.00")
-        self.campo_gastos = QLineEdit("0.00")
-        self.campo_cuotas = QLineEdit("0.00")
-        self.campo_tasa = QLineEdit("18.00")
+        dec = obtener_decimales_monto_ui()
+        self.campo_ingreso = CampoMontoContable(decimales=dec)
+        self.campo_gastos = CampoMontoContable(decimales=dec)
+        self.campo_cuotas = CampoMontoContable(decimales=dec)
+        self.campo_tasa = CampoMontoContable(decimales=dec)
+        self.campo_tasa.establecer_valor("18.00")
         self.campo_plazo = QSpinBox()
         self.campo_plazo.setRange(1, 360)
         self.campo_plazo.setValue(36)
         self.campo_plazo.setSuffix(" meses")
-        self.campo_monto_solicitado = QLineEdit("0.00")
+        self.campo_monto_solicitado = CampoMontoContable(decimales=dec)
         self.campo_monto_solicitado.setPlaceholderText("Opcional: evaluar monto")
 
         self.rotulo_ingreso = QLabel("Ingresos mensuales recurrentes:")
@@ -243,6 +247,15 @@ class VistaCapacidadEndeudamiento(QWidget):
 
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = "negocio" if ambito == "negocio" else "personal"
+        dec = obtener_decimales_monto_ui()
+        for campo in (
+            self.campo_ingreso,
+            self.campo_gastos,
+            self.campo_cuotas,
+            self.campo_tasa,
+            self.campo_monto_solicitado,
+        ):
+            campo.actualizar_decimales(dec)
         self._poblar_monedas()
         self._poblar_perfiles(self._ambito)
         self._cargar_datos_reales()
@@ -252,14 +265,14 @@ class VistaCapacidadEndeudamiento(QWidget):
         perfil = str(self.selector_perfil.currentData() or "estandar")
         try:
             resultado = self.servicio_finanzas.calcular_capacidad_endeudamiento(
-                ingreso_mensual=self.campo_ingreso.text().strip() or "0.00",
-                gastos_fijos=self.campo_gastos.text().strip() or "0.00",
-                cuotas_actuales=self.campo_cuotas.text().strip() or "0.00",
-                tasa_interes_anual=self.campo_tasa.text().strip() or "0.00",
+                ingreso_mensual=self.campo_ingreso.texto_canonico(),
+                gastos_fijos=self.campo_gastos.texto_canonico(),
+                cuotas_actuales=self.campo_cuotas.texto_canonico(),
+                tasa_interes_anual=self.campo_tasa.texto_canonico(),
                 plazo_meses=self.campo_plazo.value(),
                 ambito=self._ambito,
                 perfil_riesgo=perfil,
-                monto_solicitado=self.campo_monto_solicitado.text().strip() or "0.00",
+                monto_solicitado=self.campo_monto_solicitado.texto_canonico(),
             )
         except ValueError as error:
             self.etiqueta_explicacion.setText(f"Entrada inválida: {error}")

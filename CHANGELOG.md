@@ -1,5 +1,28 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.1] — 2026-12-26
+
+Actualización mayor funcional y visual para **Linux (`x86_64`)** que preserva íntegramente los datos y ajustes de usuarios existentes (`v0.1.0 → v0.1.1`).
+
+### Novedades principales
+- **Estados de cuenta por cuenta individual (`Estados de Cuenta`):** consulta cronológica con saldo de apertura, entradas (`+`), salidas (`−`), **saldo corrido** línea por línea, saldo final en libros y saldo conciliado.
+- **Conciliación bancaria integrada:** ingreso de saldo según extracto bancario (`CampoMontoContable`), diferencia en vivo, marcado individual con doble clic (`✓`), conciliación masiva del periodo y registro de ajuste por diferencia.
+- **Intercambio CSV oficial por cuenta:** descarga de plantilla oficial `;`-delimited, subida directa de extractos CSV a una cuenta (acepta fechas `DD/MM/YYYY` o ISO, montos con formato español, columnas `entrada`/`salida` o monto con signo, creación automática de categorías faltantes y deduplicación `SHA-256`), exportación CSV de la cuenta individual y exportación CSV global.
+- **Identidad Personal y de Negocio (foto y logo):** configuración de nombre/razón social, documento/ID fiscal, contacto y foto/logo PNG (`QImage`/`QPixmap`, cero Pillow) visible en la cabecera del Espacio de Trabajo y embebido automáticamente en los encabezados de todos los **reportes PDF** (ejecutivo, movimientos y estado de cuenta).
+- **Blindaje de actualizaciones sin pérdida de datos:** control `version_esquema` (`v3`) en `GestorBaseDatos` con respaldo automático previo en `respaldos_actualizacion/` (`.boveda` cifrada si hay bóveda o `.sqlite3` si es plana, conservando las 5 copias más recientes) antes de migrar esquemas antiguos.
+- **Catálogo mundial de 160+ monedas y portales de tasas:** catálogo ISO-4217 + `USDT`, `USDC`, `BTC`, `ETH`, selector de portales (`global_cripto`, `bcv_venezuela`, `paralelo_venezuela`, `open_er_api`, `bce_frankfurter`, `personalizado`) y visor superior en vivo de **3 monedas simultáneas** que despliega el conversor mundial instantáneo.
+- **Formato contable español y `CampoMontoContable`:** separador de miles `.`, separador decimal `,`, cantidad configurable de decimales (`0…6`) y entrada con desplazamiento automático manteniendo `,00` fijo salvo coma explícita.
+- **Edición directa, categorías libres con moneda, recurrencias reales y engranaje `⚙`:** flujo explícito `Editar` / `Guardar cambios` / `Cancelar` en Configuración y vistas, categorías libres con divisa asignada y selector real de recurrencia (mensual, quincenal, semanal, bimestral, trimestral, anual), y acceso directo `⚙` desde el Espacio de Trabajo.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.1_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.1-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.1-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.1-py3-none-any.whl` y `fdc_skema-0.1.1.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.0] — 2026-12-26
 
 Primera versión distribuible para **Linux (`x86_64`)**, desarrollada por **FDC Electronics Software** (`fdcprogramer`) bajo licencia **GNU GPLv3**.

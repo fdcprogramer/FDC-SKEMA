@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_NATURALEZA,
     OPCIONES_NATURALEZA,
@@ -29,8 +30,9 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     fecha_corta,
     formatear_dinero,
     formatear_dinero_mapa,
+    obtener_decimales_monto_ui,
 )
-from fdc_skema.nucleo.base_datos import convertir_a_decimal
+from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
 
 
 class VistaPatrimonioDeudas(QWidget):
@@ -74,7 +76,7 @@ class VistaPatrimonioDeudas(QWidget):
         lay_sup = QVBoxLayout(superior)
         formulario = QFormLayout()
         self.meta_nombre = QLineEdit()
-        self.meta_objetivo = QLineEdit("0.00")
+        self.meta_objetivo = CampoMontoContable(decimales=obtener_decimales_monto_ui())
         self.meta_fecha = QLineEdit()
         self.meta_fecha.setPlaceholderText("AAAA-MM-DD (opcional)")
         self.meta_cuenta = QComboBox()
@@ -130,7 +132,7 @@ class VistaPatrimonioDeudas(QWidget):
         codigo_moneda = str(self.meta_moneda.currentData() or self.meta_moneda.currentText()).strip().upper() or None
         return {
             "nombre": self.meta_nombre.text().strip(),
-            "monto_objetivo": self.meta_objetivo.text().strip() or "0.00",
+            "monto_objetivo": self.meta_objetivo.texto_canonico(),
             "fecha_meta": self.meta_fecha.text().strip(),
             "id_cuenta": self.meta_cuenta.currentData(),
             "ambito": self._ambito or "personal",
@@ -237,10 +239,11 @@ class VistaPatrimonioDeudas(QWidget):
         superior = QWidget()
         lay_sup = QVBoxLayout(superior)
         formulario = QFormLayout()
+        dec = obtener_decimales_monto_ui()
         self.deuda_nombre = QLineEdit()
-        self.deuda_saldo = QLineEdit("0.00")
-        self.deuda_tasa = QLineEdit("0.00")
-        self.deuda_minimo = QLineEdit("0.00")
+        self.deuda_saldo = CampoMontoContable(decimales=dec)
+        self.deuda_tasa = CampoMontoContable(decimales=dec)
+        self.deuda_minimo = CampoMontoContable(decimales=dec)
         self.deuda_ambito = self._selector_ambito()
         self.deuda_dia_corte = QLineEdit()
         self.deuda_dia_corte.setPlaceholderText("Día del mes 1-31 (opcional)")
@@ -287,7 +290,7 @@ class VistaPatrimonioDeudas(QWidget):
         lay_comp = QVBoxLayout(grupo_comparador)
         fila_comparador = QHBoxLayout()
         fila_comparador.addWidget(QLabel("Aporte extra mensual:"))
-        self.campo_aporte_extra = QLineEdit("0.00")
+        self.campo_aporte_extra = CampoMontoContable(decimales=dec)
         fila_comparador.addWidget(self.campo_aporte_extra)
         self.boton_comparar = QPushButton("Comparar estrategias")
         self.boton_comparar.clicked.connect(self._comparar_estrategias)
@@ -309,9 +312,9 @@ class VistaPatrimonioDeudas(QWidget):
         codigo_moneda = str(self.deuda_moneda.currentData() or self.deuda_moneda.currentText()).strip().upper() or None
         return {
             "nombre": self.deuda_nombre.text().strip(),
-            "saldo_pendiente": self.deuda_saldo.text().strip() or "0.00",
-            "tasa_interes_anual": self.deuda_tasa.text().strip() or "0.00",
-            "pago_minimo_mensual": self.deuda_minimo.text().strip() or "0.00",
+            "saldo_pendiente": self.deuda_saldo.texto_canonico(),
+            "tasa_interes_anual": self.deuda_tasa.texto_canonico(),
+            "pago_minimo_mensual": self.deuda_minimo.texto_canonico(),
             "ambito": str(self.deuda_ambito.currentData()),
             "dia_corte": int(dia_texto) if dia_texto.isdigit() else None,
             "codigo_moneda": codigo_moneda,
@@ -350,7 +353,7 @@ class VistaPatrimonioDeudas(QWidget):
         id_deuda = self._id_deuda_seleccionada()
         if id_deuda is None:
             return
-        extra = convertir_a_decimal(self.campo_aporte_extra.text().strip() or "0.00")
+        extra = self.campo_aporte_extra.valor_decimal()
         try:
             tabla = self.servicio_finanzas.simular_amortizacion(id_deuda, extra)
         except ValueError as error:
@@ -383,9 +386,9 @@ class VistaPatrimonioDeudas(QWidget):
         if fila < 0:
             return
         self.deuda_nombre.setText(self.tabla_deudas.item(fila, 1).text())
-        self.deuda_saldo.setText(self.tabla_deudas.item(fila, 2).text())
-        self.deuda_tasa.setText(self.tabla_deudas.item(fila, 3).text())
-        self.deuda_minimo.setText(self.tabla_deudas.item(fila, 4).text())
+        self.deuda_saldo.establecer_valor(self.tabla_deudas.item(fila, 2).text())
+        self.deuda_tasa.establecer_valor(self.tabla_deudas.item(fila, 3).text())
+        self.deuda_minimo.establecer_valor(self.tabla_deudas.item(fila, 4).text())
         self.deuda_ambito.setCurrentIndex(
             0 if self.tabla_deudas.item(fila, 5).text() == "Personal" else 1
         )
@@ -400,7 +403,7 @@ class VistaPatrimonioDeudas(QWidget):
         self.deuda_dia_corte.setText(str(registro["dia_corte"] or "") if registro else "")
 
     def _comparar_estrategias(self) -> None:
-        aporte = convertir_a_decimal(self.campo_aporte_extra.text().strip() or "0.00")
+        aporte = self.campo_aporte_extra.valor_decimal()
         plan = self.servicio_finanzas.calcular_plan_deudas(aporte, ambito=self._ambito)
         simbolo = str(self.servicio_finanzas.obtener_moneda_principal()["simbolo"])
         minimo = plan["pago_minimo"]
@@ -432,7 +435,7 @@ class VistaPatrimonioDeudas(QWidget):
         self.patrimonio_naturaleza = QComboBox()
         for valor, texto in OPCIONES_NATURALEZA:
             self.patrimonio_naturaleza.addItem(texto, valor)
-        self.patrimonio_valor = QLineEdit("0.00")
+        self.patrimonio_valor = CampoMontoContable(decimales=obtener_decimales_monto_ui())
         self.patrimonio_ambito = self._selector_ambito()
         self.patrimonio_moneda = QComboBox()
         self.patrimonio_fecha = QLineEdit(fecha_actual_iso())
@@ -484,7 +487,7 @@ class VistaPatrimonioDeudas(QWidget):
         return {
             "nombre": self.patrimonio_nombre.text().strip(),
             "naturaleza": str(self.patrimonio_naturaleza.currentData()),
-            "valor_estimado": self.patrimonio_valor.text().strip() or "0.00",
+            "valor_estimado": self.patrimonio_valor.texto_canonico(),
             "ambito": str(self.patrimonio_ambito.currentData()),
             "codigo_moneda": codigo_moneda,
             "fecha_actualizacion": self.patrimonio_fecha.text().strip() or fecha_actual_iso(),
@@ -541,7 +544,7 @@ class VistaPatrimonioDeudas(QWidget):
             if self.patrimonio_naturaleza.itemText(indice) == texto_naturaleza:
                 self.patrimonio_naturaleza.setCurrentIndex(indice)
                 break
-        self.patrimonio_valor.setText(self.tabla_patrimonio.item(fila, 3).text())
+        self.patrimonio_valor.establecer_valor(self.tabla_patrimonio.item(fila, 3).text())
         self.patrimonio_ambito.setCurrentIndex(
             0 if self.tabla_patrimonio.item(fila, 4).text() == "Personal" else 1
         )
@@ -559,6 +562,16 @@ class VistaPatrimonioDeudas(QWidget):
 
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = ambito
+        dec = obtener_decimales_monto_ui()
+        for campo in (
+            self.meta_objetivo,
+            self.deuda_saldo,
+            self.deuda_tasa,
+            self.deuda_minimo,
+            self.campo_aporte_extra,
+            self.patrimonio_valor,
+        ):
+            campo.actualizar_decimales(dec)
         if ambito in ("personal", "negocio"):
             idx = self.deuda_ambito.findData(ambito)
             if idx >= 0:
@@ -598,8 +611,8 @@ class VistaPatrimonioDeudas(QWidget):
             valores = (
                 str(meta["id"]),
                 str(meta["nombre"]),
-                str(meta["monto_objetivo"]),
-                str(meta["monto_acumulado"]),
+                formatear_monto_contable(meta["monto_objetivo"], dec),
+                formatear_monto_contable(meta["monto_acumulado"], dec),
                 str(meta["codigo_moneda"]),
                 str(meta["fecha_meta"] or ""),
                 cuentas_por_id.get(int(meta["id_cuenta"]), "—") if meta["id_cuenta"] else "—",
@@ -614,9 +627,9 @@ class VistaPatrimonioDeudas(QWidget):
             valores = (
                 str(deuda["id"]),
                 str(deuda["nombre"]),
-                str(deuda["saldo_pendiente"]),
-                str(deuda["tasa_interes_anual"]),
-                str(deuda["pago_minimo_mensual"]),
+                formatear_monto_contable(deuda["saldo_pendiente"], dec),
+                formatear_monto_contable(deuda["tasa_interes_anual"], dec),
+                formatear_monto_contable(deuda["pago_minimo_mensual"], dec),
                 str(deuda["ambito"]).capitalize(),
                 str(deuda["codigo_moneda"]),
             )
@@ -631,7 +644,7 @@ class VistaPatrimonioDeudas(QWidget):
                 str(elemento["id"]),
                 str(elemento["nombre"]),
                 ETIQUETAS_NATURALEZA.get(str(elemento["naturaleza"]), str(elemento["naturaleza"])),
-                str(elemento["valor_estimado"]),
+                formatear_monto_contable(elemento["valor_estimado"], dec),
                 str(elemento["ambito"]).capitalize(),
                 str(elemento["codigo_moneda"]),
                 fecha_corta(str(elemento["fecha_actualizacion"] or "")),

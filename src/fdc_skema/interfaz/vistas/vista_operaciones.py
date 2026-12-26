@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_CLASE_INVENTARIO,
     ETIQUETAS_TIPO_CONTACTO,
@@ -27,8 +28,9 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     crear_tabla_sola_seleccion,
     formatear_dinero,
     formatear_dinero_mapa,
+    obtener_decimales_monto_ui,
 )
-from fdc_skema.nucleo.base_datos import convertir_a_decimal
+from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
 
 
 class VistaOperaciones(QWidget):
@@ -212,10 +214,11 @@ class VistaOperaciones(QWidget):
         for valor, texto in OPCIONES_CLASE_INVENTARIO:
             self.articulo_clase.addItem(texto, valor)
         self.articulo_unidad = QLineEdit("unidad")
-        self.articulo_existencia = QLineEdit("0.00")
-        self.articulo_minima = QLineEdit("0.00")
-        self.articulo_costo = QLineEdit("0.00")
-        self.articulo_precio = QLineEdit("0.00")
+        dec = obtener_decimales_monto_ui()
+        self.articulo_existencia = CampoMontoContable(decimales=dec)
+        self.articulo_minima = CampoMontoContable(decimales=dec)
+        self.articulo_costo = CampoMontoContable(decimales=dec)
+        self.articulo_precio = CampoMontoContable(decimales=dec)
         self.articulo_proveedor = QComboBox()
         self.articulo_moneda = QComboBox()
         formulario.addRow("Código", self.articulo_codigo)
@@ -286,10 +289,10 @@ class VistaOperaciones(QWidget):
             "clase": str(self.articulo_clase.currentData()),
             "codigo": self.articulo_codigo.text().strip(),
             "unidad": self.articulo_unidad.text().strip() or "unidad",
-            "existencia_actual": self.articulo_existencia.text().strip() or "0.00",
-            "existencia_minima": self.articulo_minima.text().strip() or "0.00",
-            "costo_unitario": self.articulo_costo.text().strip() or "0.00",
-            "precio_venta": self.articulo_precio.text().strip() or "0.00",
+            "existencia_actual": self.articulo_existencia.texto_canonico(),
+            "existencia_minima": self.articulo_minima.texto_canonico(),
+            "costo_unitario": self.articulo_costo.texto_canonico(),
+            "precio_venta": self.articulo_precio.texto_canonico(),
             "id_proveedor": self.articulo_proveedor.currentData(),
             "codigo_moneda": codigo_moneda,
             "ambito": self._ambito or "negocio",
@@ -350,10 +353,10 @@ class VistaOperaciones(QWidget):
                 self.articulo_clase.setCurrentIndex(indice)
                 break
         self.articulo_unidad.setText(self.tabla_inventario.item(fila, 4).text())
-        self.articulo_existencia.setText(self.tabla_inventario.item(fila, 5).text())
-        self.articulo_minima.setText(self.tabla_inventario.item(fila, 6).text())
-        self.articulo_costo.setText(self.tabla_inventario.item(fila, 7).text())
-        self.articulo_precio.setText(self.tabla_inventario.item(fila, 8).text())
+        self.articulo_existencia.establecer_valor(self.tabla_inventario.item(fila, 5).text())
+        self.articulo_minima.establecer_valor(self.tabla_inventario.item(fila, 6).text())
+        self.articulo_costo.establecer_valor(self.tabla_inventario.item(fila, 7).text())
+        self.articulo_precio.establecer_valor(self.tabla_inventario.item(fila, 8).text())
         indice_moneda = self.articulo_moneda.findData(self.tabla_inventario.item(fila, 10).text())
         if indice_moneda >= 0:
             self.articulo_moneda.setCurrentIndex(indice_moneda)
@@ -367,6 +370,11 @@ class VistaOperaciones(QWidget):
 
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = ambito
+        dec = obtener_decimales_monto_ui()
+        self.articulo_existencia.actualizar_decimales(dec)
+        self.articulo_minima.actualizar_decimales(dec)
+        self.articulo_costo.actualizar_decimales(dec)
+        self.articulo_precio.actualizar_decimales(dec)
 
         self.tabla_contactos.setRowCount(0)
         filtro_relacion = self.filtro_tipo_contacto.currentData() or None
@@ -440,10 +448,10 @@ class VistaOperaciones(QWidget):
                 str(articulo["nombre"]),
                 ETIQUETAS_CLASE_INVENTARIO.get(str(articulo["clase"]), str(articulo["clase"])),
                 str(articulo["unidad"] or "unidad"),
-                str(articulo["existencia_actual"]),
-                str(articulo["existencia_minima"]),
-                str(articulo["costo_unitario"]),
-                str(articulo["precio_venta"]),
+                formatear_monto_contable(articulo["existencia_actual"], dec),
+                formatear_monto_contable(articulo["existencia_minima"], dec),
+                formatear_monto_contable(articulo["costo_unitario"], dec),
+                formatear_monto_contable(articulo["precio_venta"], dec),
                 formatear_dinero_mapa(margen, codigo_m, mapa_monedas),
                 codigo_m,
                 "Bajo mínimo" if bajo_minimo else "Disponible",

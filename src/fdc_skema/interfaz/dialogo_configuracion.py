@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -33,7 +35,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.identidad_perfil import (
+    generar_pixmap_identidad,
+    importar_imagen_perfil,
+)
+from fdc_skema.interfaz.componentes.panel_tasas_conversor import DialogoTasasConversorMundial
+from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.temas import GestorTemas, pintar_fondo_ventana
+from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
 from fdc_skema.nucleo.ajustes_sistema import (
     COLORES_PERSONALIZADOS_BASE,
     FRECUENCIAS_TASA_VALIDAS,
@@ -43,12 +53,24 @@ from fdc_skema.nucleo.ajustes_sistema import (
 from fdc_skema.nucleo.base_datos import (
     ErrorBovedaBloqueada,
     GestorBaseDatos,
+    SEIS_DECIMALES,
+    convertir_tasa_decimal,
+    formatear_monto_contable,
+    formatear_tasa_moneda,
     formatear_texto_moneda,
+)
+from fdc_skema.nucleo.catalogo_monedas import (
+    buscar_moneda_catalogo,
+    describir_recurrencia_categoria,
+    listar_catalogo_monedas,
+    listar_plantillas_categorias,
 )
 from fdc_skema.nucleo.compuerta_red import (
     ErrorRedBloqueada,
     detectar_territorio_sistema,
+    listar_portales_tasas,
     obtener_compuerta_red,
+    obtener_portal_tasas,
 )
 from fdc_skema.nucleo.seguridad_boveda import (
     InvalidTag,
@@ -120,6 +142,8 @@ class DialogoConfiguracion(QDialog):
         self.gestor_temas = gestor_temas
         self._colores_trabajo: dict[str, str] = dict(COLORES_PERSONALIZADOS_BASE)
         self._secreto_totp_temporal: str = ""
+        self._ruta_imagen_personal: str = ""
+        self._ruta_imagen_negocio: str = ""
         self._cargando_valores = False
         self._divisores_config: dict[str, QSplitter] = {}
 
@@ -128,7 +152,7 @@ class DialogoConfiguracion(QDialog):
         if self.gestor_temas is not None:
             self.gestor_temas.tema_cambiado.connect(self.update)
         self.setWindowTitle("Configuración · FDC-SKEMA")
-        self.resize(860, 600)
+        self.resize(980, 650)
 
         raiz = QVBoxLayout(self)
         self.pestanas = QTabWidget()
@@ -275,9 +299,14 @@ class DialogoConfiguracion(QDialog):
         )
         nota_region.setWordWrap(True)
 
+        self.spn_decimales_monto = QSpinBox()
+        self.spn_decimales_monto.setRange(0, 6)
+        self.spn_decimales_monto.setSuffix(" decimales")
+
         formulario.addRow("Nombre del hogar:", self.ed_nombre_hogar)
         formulario.addRow("Ámbitos activos:", self.cmb_ambitos)
         formulario.addRow("Modo de presencia:", self.cmb_presencia)
+        formulario.addRow("Decimales en montos:", self.spn_decimales_monto)
         formulario.addRow("", self.chk_bandeja)
         formulario.addRow("Inicio del sistema:", self.chk_inicio_automatico)
         formulario.addRow("Atajo global agenda:", fila_agenda)
@@ -327,85 +356,153 @@ class DialogoConfiguracion(QDialog):
     ) -> tuple[QWidget, dict[str, QWidget]]:
         controles: dict[str, QWidget] = {}
         divisor = self._crear_divisor_persistente(nombre_divisor)
+        dec = self.gestor_ajustes.decimales_monto
 
-        caja_cuentas = QGroupBox("Cuentas rápidas")
+        # ---- Cuentas ----
+        caja_cuentas = QGroupBox("Cuentas")
         lay_cuentas = QVBoxLayout(caja_cuentas)
-        fila_cta = QHBoxLayout()
+        form_cta = QFormLayout()
+        form_cta.setSpacing(6)
+
         ed_cta_nombre = QLineEdit()
         ed_cta_nombre.setPlaceholderText("Nombre de cuenta")
         cmb_cta_tipo = QComboBox()
         cmb_cta_tipo.addItems(list(TIPOS_CUENTA))
+
+        fila_cta_mon = QHBoxLayout()
         cmb_cta_moneda = QComboBox()
         cmb_cta_moneda.setEditable(True)
-        ed_cta_saldo = QLineEdit("0.00")
-        ed_cta_saldo.setPlaceholderText("Saldo inicial")
-        btn_cta_agregar = QPushButton("Agregar")
-        btn_cta_editar = QPushButton("Guardar cambios")
-        btn_cta_eliminar = QPushButton("Eliminar")
-        fila_cta.addWidget(ed_cta_nombre, 2)
-        fila_cta.addWidget(cmb_cta_tipo, 1)
-        fila_cta.addWidget(cmb_cta_moneda, 1)
-        fila_cta.addWidget(ed_cta_saldo, 1)
-        lay_cuentas.addLayout(fila_cta)
+        btn_cta_catalogo = QPushButton("Catálogo mundial…")
+        btn_cta_catalogo.clicked.connect(lambda: self._abrir_catalogo_mundial(ambito))
+        fila_cta_mon.addWidget(cmb_cta_moneda, 1)
+        fila_cta_mon.addWidget(btn_cta_catalogo)
+
+        ed_cta_saldo = CampoMontoContable(decimales=dec)
+
+        form_cta.addRow("Nombre:", ed_cta_nombre)
+        form_cta.addRow("Tipo:", cmb_cta_tipo)
+        form_cta.addRow("Moneda:", fila_cta_mon)
+        form_cta.addRow("Saldo inicial:", ed_cta_saldo)
+        lay_cuentas.addLayout(form_cta)
+
+        lbl_cta_modo = QLabel("Modo: Crear nueva cuenta")
+        lbl_cta_modo.setStyleSheet("font-size: 11px; font-weight: 600;")
+        lay_cuentas.addWidget(lbl_cta_modo)
+
         fila_cta_btn = QHBoxLayout()
-        fila_cta_btn.addStretch(1)
+        btn_cta_eliminar = QPushButton("Eliminar")
+        btn_cta_editar = QPushButton("Editar")
+        btn_cta_cancelar = QPushButton("Cancelar")
+        btn_cta_guardar = QPushButton("Guardar cambios")
+        btn_cta_agregar = QPushButton("Agregar")
         fila_cta_btn.addWidget(btn_cta_eliminar)
+        fila_cta_btn.addStretch(1)
         fila_cta_btn.addWidget(btn_cta_editar)
+        fila_cta_btn.addWidget(btn_cta_cancelar)
+        fila_cta_btn.addWidget(btn_cta_guardar)
         fila_cta_btn.addWidget(btn_cta_agregar)
         lay_cuentas.addLayout(fila_cta_btn)
+
         tabla_cuentas = _crear_tabla_compacta(["ID", "Cuenta", "Tipo", "Moneda", "Saldo inicial"])
         tabla_cuentas.setColumnHidden(0, True)
         lay_cuentas.addWidget(tabla_cuentas, 1)
 
+        # ---- Categorías, presupuesto y vencimientos ----
         caja_cats = QGroupBox("Categorías, presupuesto y vencimientos")
         lay_cats = QVBoxLayout(caja_cats)
-        fila_cat = QHBoxLayout()
+        form_cat = QFormLayout()
+        form_cat.setSpacing(6)
+
+        cmb_cat_plantilla = QComboBox()
+        cmb_cat_plantilla.addItem("— Escribir libremente o elegir sugerencia —", None)
+        for plantilla in listar_plantillas_categorias(ambito=ambito):
+            cmb_cat_plantilla.addItem(
+                f"{plantilla.nombre} ({plantilla.flujo.capitalize()})",
+                plantilla,
+            )
+
         ed_cat_nombre = QLineEdit()
-        ed_cat_nombre.setPlaceholderText("Nombre categoría")
+        ed_cat_nombre.setPlaceholderText("Cualquier categoría que desees…")
+
+        fila_cat_fc = QHBoxLayout()
         cmb_cat_flujo = QComboBox()
         cmb_cat_flujo.addItems(list(FLUJOS_CATEGORIA))
         cmb_cat_grupo = QComboBox()
+        cmb_cat_grupo.setEditable(True)
         cmb_cat_grupo.addItems(list(GRUPOS_PRESUPUESTO))
-        ed_cat_presup = QLineEdit("0.00")
-        ed_cat_presup.setPlaceholderText("Tope mensual")
-        spn_cat_dia = QSpinBox()
-        spn_cat_dia.setRange(0, 31)
-        spn_cat_dia.setSpecialValueText("Sin día")
-        fila_cat.addWidget(ed_cat_nombre, 2)
-        fila_cat.addWidget(cmb_cat_flujo, 1)
-        fila_cat.addWidget(cmb_cat_grupo, 1)
-        fila_cat.addWidget(ed_cat_presup, 1)
-        fila_cat.addWidget(spn_cat_dia, 1)
-        lay_cats.addLayout(fila_cat)
+        fila_cat_fc.addWidget(cmb_cat_flujo, 1)
+        fila_cat_fc.addWidget(cmb_cat_grupo, 1)
+
+        fila_cat_mp = QHBoxLayout()
+        cmb_cat_moneda = QComboBox()
+        cmb_cat_moneda.setEditable(True)
+        ed_cat_presup = CampoMontoContable(decimales=dec)
+        fila_cat_mp.addWidget(cmb_cat_moneda, 1)
+        fila_cat_mp.addWidget(ed_cat_presup, 1)
+
+        sel_cat_recurrencia = SelectorRecurrenciaCategoria()
+
+        form_cat.addRow("Sugerencia rápida:", cmb_cat_plantilla)
+        form_cat.addRow("Nombre libre:", ed_cat_nombre)
+        form_cat.addRow("Flujo / Clasificación:", fila_cat_fc)
+        form_cat.addRow("Moneda / Presupuesto:", fila_cat_mp)
+        form_cat.addRow("Recurrencia:", sel_cat_recurrencia)
+        lay_cats.addLayout(form_cat)
+
+        lbl_cat_modo = QLabel("Modo: Crear nueva categoría")
+        lbl_cat_modo.setStyleSheet("font-size: 11px; font-weight: 600;")
+        lay_cats.addWidget(lbl_cat_modo)
+
         fila_cat_btn = QHBoxLayout()
-        btn_cat_agregar = QPushButton("Agregar")
-        btn_cat_editar = QPushButton("Guardar cambios")
         btn_cat_eliminar = QPushButton("Eliminar")
-        fila_cat_btn.addStretch(1)
+        btn_cat_editar = QPushButton("Editar")
+        btn_cat_cancelar = QPushButton("Cancelar")
+        btn_cat_guardar = QPushButton("Guardar cambios")
+        btn_cat_agregar = QPushButton("Agregar")
         fila_cat_btn.addWidget(btn_cat_eliminar)
+        fila_cat_btn.addStretch(1)
         fila_cat_btn.addWidget(btn_cat_editar)
+        fila_cat_btn.addWidget(btn_cat_cancelar)
+        fila_cat_btn.addWidget(btn_cat_guardar)
         fila_cat_btn.addWidget(btn_cat_agregar)
         lay_cats.addLayout(fila_cat_btn)
-        tabla_cats = _crear_tabla_compacta(["ID", "Categoría", "Flujo", "Grupo", "Tope", "Día fijo"])
+
+        tabla_cats = _crear_tabla_compacta(
+            ["ID", "Categoría", "Flujo", "Grupo", "Moneda", "Tope", "Recurrencia"]
+        )
         tabla_cats.setColumnHidden(0, True)
         lay_cats.addWidget(tabla_cats, 1)
 
         divisor.addWidget(caja_cuentas)
         divisor.addWidget(caja_cats)
         if not self.gestor_ajustes.obtener_tamanos_divisor(nombre_divisor):
-            divisor.setSizes([380, 420])
+            divisor.setSizes([430, 500])
 
         btn_cta_agregar.clicked.connect(lambda: self._agregar_cuenta_rapida(ambito))
-        btn_cta_editar.clicked.connect(lambda: self._editar_cuenta_rapida(ambito))
+        btn_cta_editar.clicked.connect(lambda: self._iniciar_edicion_cuenta_rapida(ambito))
+        btn_cta_cancelar.clicked.connect(lambda: self._cancelar_edicion_cuenta_rapida(ambito))
+        btn_cta_guardar.clicked.connect(lambda: self._editar_cuenta_rapida(ambito))
         btn_cta_eliminar.clicked.connect(lambda: self._eliminar_cuenta_rapida(ambito))
         tabla_cuentas.itemSelectionChanged.connect(
             lambda: self._cargar_cuenta_seleccionada_rapida(ambito)
         )
+        tabla_cuentas.cellDoubleClicked.connect(
+            lambda _f, _c: self._iniciar_edicion_cuenta_rapida(ambito)
+        )
+
+        cmb_cat_plantilla.currentIndexChanged.connect(
+            lambda _i: self._aplicar_plantilla_categoria_rapida(ambito)
+        )
         btn_cat_agregar.clicked.connect(lambda: self._agregar_categoria_rapida(ambito))
-        btn_cat_editar.clicked.connect(lambda: self._editar_categoria_rapida(ambito))
+        btn_cat_editar.clicked.connect(lambda: self._iniciar_edicion_categoria_rapida(ambito))
+        btn_cat_cancelar.clicked.connect(lambda: self._cancelar_edicion_categoria_rapida(ambito))
+        btn_cat_guardar.clicked.connect(lambda: self._editar_categoria_rapida(ambito))
         btn_cat_eliminar.clicked.connect(lambda: self._eliminar_categoria_rapida(ambito))
         tabla_cats.itemSelectionChanged.connect(
             lambda: self._cargar_categoria_seleccionada_rapida(ambito)
+        )
+        tabla_cats.cellDoubleClicked.connect(
+            lambda _f, _c: self._iniciar_edicion_categoria_rapida(ambito)
         )
 
         controles.update(
@@ -414,27 +511,146 @@ class DialogoConfiguracion(QDialog):
                 "cmb_cta_tipo": cmb_cta_tipo,
                 "cmb_cta_moneda": cmb_cta_moneda,
                 "ed_cta_saldo": ed_cta_saldo,
+                "lbl_cta_modo": lbl_cta_modo,
                 "btn_cta_editar": btn_cta_editar,
+                "btn_cta_cancelar": btn_cta_cancelar,
+                "btn_cta_guardar": btn_cta_guardar,
                 "tabla_cuentas": tabla_cuentas,
+                "cmb_cat_plantilla": cmb_cat_plantilla,
                 "ed_cat_nombre": ed_cat_nombre,
                 "cmb_cat_flujo": cmb_cat_flujo,
                 "cmb_cat_grupo": cmb_cat_grupo,
+                "cmb_cat_moneda": cmb_cat_moneda,
                 "ed_cat_presup": ed_cat_presup,
-                "spn_cat_dia": spn_cat_dia,
+                "sel_cat_recurrencia": sel_cat_recurrencia,
+                "lbl_cat_modo": lbl_cat_modo,
                 "btn_cat_editar": btn_cat_editar,
+                "btn_cat_cancelar": btn_cat_cancelar,
+                "btn_cat_guardar": btn_cat_guardar,
                 "tabla_cats": tabla_cats,
             }
         )
         return divisor, controles
 
+    def abrir_en_seccion(self, seccion: str) -> None:
+        mapa = {
+            "general": 0,
+            "personal": 1,
+            "negocio": 2,
+            "apariencia": 3,
+            "integracion": 4,
+            "seguridad": 5,
+        }
+        indice = mapa.get(str(seccion or "").strip().lower(), 0)
+        self.pestanas.setCurrentIndex(indice)
+
+    def _color_acento_actual(self) -> str:
+        if self.gestor_temas is not None:
+            return self.gestor_temas.paleta_activa().acento
+        return self._colores_trabajo.get("acento", COLORES_PERSONALIZADOS_BASE["acento"])
+
+    def _actualizar_vista_previa_perfil(self, ambito: str) -> None:
+        acento = self._color_acento_actual()
+        if ambito == "negocio":
+            nombre = (
+                self.ed_perfil_negocio_nombre.text().strip()
+                or self.etiqueta_negocio.currentText().strip()
+                or "Negocio"
+            )
+            pixmap = generar_pixmap_identidad(
+                self._ruta_imagen_negocio, nombre, lado=42, circular=False, color_acento=acento
+            )
+            self.lbl_logo_negocio.setPixmap(pixmap)
+        else:
+            nombre = (
+                self.ed_perfil_personal_nombre.text().strip()
+                or self.ed_nombre_hogar.text().strip()
+                or "Personal"
+            )
+            pixmap = generar_pixmap_identidad(
+                self._ruta_imagen_personal, nombre, lado=42, circular=True, color_acento=acento
+            )
+            self.lbl_avatar_personal.setPixmap(pixmap)
+
+    def establecer_imagen_perfil(self, ambito: str, ruta_origen: Path | None) -> str:
+        es_negocio = ambito == "negocio"
+        if ruta_origen is None:
+            if es_negocio:
+                self._ruta_imagen_negocio = ""
+            else:
+                self._ruta_imagen_personal = ""
+            self._actualizar_vista_previa_perfil("negocio" if es_negocio else "personal")
+            return ""
+        destino = importar_imagen_perfil(Path(ruta_origen), "negocio" if es_negocio else "personal")
+        if es_negocio:
+            self._ruta_imagen_negocio = destino
+        else:
+            self._ruta_imagen_personal = destino
+        self._actualizar_vista_previa_perfil("negocio" if es_negocio else "personal")
+        return destino
+
+    def _seleccionar_imagen_perfil(self, ambito: str) -> None:
+        titulo = "Seleccionar logo del negocio" if ambito == "negocio" else "Seleccionar foto de perfil"
+        ruta, _ = QFileDialog.getOpenFileName(
+            self,
+            titulo,
+            "",
+            "Imágenes (*.png *.jpg *.jpeg *.webp *.svg)",
+        )
+        if not ruta:
+            return
+        try:
+            self.establecer_imagen_perfil(ambito, Path(ruta))
+        except ValueError as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
     def _crear_personal(self) -> QWidget:
         panel = QWidget()
         raiz = QVBoxLayout(panel)
-        formulario = QFormLayout()
+        raiz.setSpacing(6)
+
+        grupo_perfil = QGroupBox("Identidad personal (cabecera y reportes PDF)")
+        fila_perfil = QHBoxLayout(grupo_perfil)
+        fila_perfil.setSpacing(10)
+
+        col_img = QVBoxLayout()
+        col_img.setSpacing(4)
+        self.lbl_avatar_personal = QLabel()
+        self.lbl_avatar_personal.setFixedSize(44, 44)
+        self.lbl_avatar_personal.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        fila_btn_img = QHBoxLayout()
+        self.btn_elegir_foto_personal = QPushButton("Foto…")
+        self.btn_quitar_foto_personal = QPushButton("Quitar")
+        self.btn_elegir_foto_personal.clicked.connect(lambda: self._seleccionar_imagen_perfil("personal"))
+        self.btn_quitar_foto_personal.clicked.connect(lambda: self.establecer_imagen_perfil("personal", None))
+        fila_btn_img.addWidget(self.btn_elegir_foto_personal)
+        fila_btn_img.addWidget(self.btn_quitar_foto_personal)
+        col_img.addWidget(self.lbl_avatar_personal, 0, Qt.AlignmentFlag.AlignCenter)
+        col_img.addLayout(fila_btn_img)
+        fila_perfil.addLayout(col_img)
+
+        form_izq = QFormLayout()
+        form_izq.setSpacing(5)
+        self.ed_perfil_personal_nombre = QLineEdit()
+        self.ed_perfil_personal_nombre.setPlaceholderText("Nombre completo del titular")
+        self.ed_perfil_personal_nombre.textChanged.connect(lambda _t: self._actualizar_vista_previa_perfil("personal"))
+        self.ed_perfil_personal_id = QLineEdit()
+        self.ed_perfil_personal_id.setPlaceholderText("Cédula / DNI / ID (opcional)")
+        form_izq.addRow("Titular:", self.ed_perfil_personal_nombre)
+        form_izq.addRow("Identificación:", self.ed_perfil_personal_id)
+
+        form_der = QFormLayout()
+        form_der.setSpacing(5)
+        self.ed_perfil_personal_contacto = QLineEdit()
+        self.ed_perfil_personal_contacto.setPlaceholderText("Correo / Teléfono (opcional)")
         self.moneda_personal = QComboBox()
         self.moneda_personal.setEditable(True)
-        formulario.addRow("Moneda base personal:", self.moneda_personal)
-        raiz.addLayout(formulario)
+        form_der.addRow("Contacto:", self.ed_perfil_personal_contacto)
+        form_der.addRow("Moneda base:", self.moneda_personal)
+
+        fila_perfil.addLayout(form_izq, 1)
+        fila_perfil.addLayout(form_der, 1)
+        raiz.addWidget(grupo_perfil)
 
         divisor, controles = self._crear_panel_gestion_ambito("personal", "config_personal_divisor")
         self._ctrl_personal = controles
@@ -444,21 +660,64 @@ class DialogoConfiguracion(QDialog):
     def _crear_negocio(self) -> QWidget:
         panel = QWidget()
         raiz = QVBoxLayout(panel)
-        formulario = QFormLayout()
+        raiz.setSpacing(6)
+
+        grupo_perfil = QGroupBox("Identidad del negocio o empresa (logo y encabezado en reportes PDF)")
+        fila_perfil = QHBoxLayout(grupo_perfil)
+        fila_perfil.setSpacing(10)
+
+        col_img = QVBoxLayout()
+        col_img.setSpacing(4)
+        self.lbl_logo_negocio = QLabel()
+        self.lbl_logo_negocio.setFixedSize(44, 44)
+        self.lbl_logo_negocio.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        fila_btn_img = QHBoxLayout()
+        self.btn_elegir_logo_negocio = QPushButton("Logo…")
+        self.btn_quitar_logo_negocio = QPushButton("Quitar")
+        self.btn_elegir_logo_negocio.clicked.connect(lambda: self._seleccionar_imagen_perfil("negocio"))
+        self.btn_quitar_logo_negocio.clicked.connect(lambda: self.establecer_imagen_perfil("negocio", None))
+        fila_btn_img.addWidget(self.btn_elegir_logo_negocio)
+        fila_btn_img.addWidget(self.btn_quitar_logo_negocio)
+        col_img.addWidget(self.lbl_logo_negocio, 0, Qt.AlignmentFlag.AlignCenter)
+        col_img.addLayout(fila_btn_img)
+        fila_perfil.addLayout(col_img)
+
+        form_izq = QFormLayout()
+        form_izq.setSpacing(5)
+        self.ed_perfil_negocio_nombre = QLineEdit()
+        self.ed_perfil_negocio_nombre.setPlaceholderText("Nombre comercial o razón social")
+        self.ed_perfil_negocio_nombre.textChanged.connect(lambda _t: self._actualizar_vista_previa_perfil("negocio"))
+        self.ed_perfil_negocio_id = QLineEdit()
+        self.ed_perfil_negocio_id.setPlaceholderText("RIF / NIT / RUC / ID fiscal")
+        self.ed_perfil_negocio_contacto = QLineEdit()
+        self.ed_perfil_negocio_contacto.setPlaceholderText("Dirección / Teléfono / Correo")
+        form_izq.addRow("Razón social:", self.ed_perfil_negocio_nombre)
+        form_izq.addRow("ID fiscal:", self.ed_perfil_negocio_id)
+        form_izq.addRow("Contacto:", self.ed_perfil_negocio_contacto)
+
+        form_der = QFormLayout()
+        form_der.setSpacing(5)
         self.etiqueta_negocio = QComboBox()
         self.etiqueta_negocio.addItems(["Negocio", "Empresa"])
         self.moneda_negocio = QComboBox()
         self.moneda_negocio.setEditable(True)
-        self.ed_impuesto = QLineEdit("0.00")
-        self.ed_umbral_inventario = QLineEdit("0.00")
+        self.ed_impuesto = CampoMontoContable(decimales=self.gestor_ajustes.decimales_monto)
+        self.ed_umbral_inventario = CampoMontoContable(decimales=self.gestor_ajustes.decimales_monto)
         self.spn_mes_ejercicio = QSpinBox()
         self.spn_mes_ejercicio.setRange(1, 12)
-        formulario.addRow("Etiqueta visible:", self.etiqueta_negocio)
-        formulario.addRow("Moneda operativa:", self.moneda_negocio)
-        formulario.addRow("Impuesto predeterminado (%):", self.ed_impuesto)
-        formulario.addRow("Umbral mínimo de inventario:", self.ed_umbral_inventario)
-        formulario.addRow("Mes de inicio del ejercicio:", self.spn_mes_ejercicio)
-        raiz.addLayout(formulario)
+        fila_et_mon = QHBoxLayout()
+        fila_et_mon.addWidget(self.etiqueta_negocio, 1)
+        fila_et_mon.addWidget(self.moneda_negocio, 1)
+        fila_imp_umb = QHBoxLayout()
+        fila_imp_umb.addWidget(self.ed_impuesto, 1)
+        fila_imp_umb.addWidget(self.ed_umbral_inventario, 1)
+        form_der.addRow("Etiqueta / Moneda:", fila_et_mon)
+        form_der.addRow("Impuesto % / Mín.:", fila_imp_umb)
+        form_der.addRow("Mes inicio ejercicio:", self.spn_mes_ejercicio)
+
+        fila_perfil.addLayout(form_izq, 1)
+        fila_perfil.addLayout(form_der, 1)
+        raiz.addWidget(grupo_perfil)
 
         divisor, controles = self._crear_panel_gestion_ambito("negocio", "config_negocio_divisor")
         self._ctrl_negocio = controles
@@ -514,18 +773,44 @@ class DialogoConfiguracion(QDialog):
         grupo_red = QGroupBox("Acceso a Internet y tasas de cambio")
         form_red = QFormLayout(grupo_red)
         self.chk_internet = QCheckBox("Permitir conexión a Internet (apagado por defecto)")
+        self.cmb_portal_tasas = QComboBox()
+        for portal in listar_portales_tasas():
+            self.cmb_portal_tasas.addItem(portal.nombre, portal.id_portal)
+        self.cmb_portal_tasas.currentIndexChanged.connect(self._al_cambiar_portal_tasas)
+        self.lbl_descripcion_portal = QLabel("")
+        self.lbl_descripcion_portal.setWordWrap(True)
+        self.lbl_descripcion_portal.setStyleSheet("font-size: 11px;")
         self.ed_url_tasas = QLineEdit()
         self.ed_url_tasas.setPlaceholderText("https://.../rates")
         self.frecuencia_tasas = QComboBox()
         self.frecuencia_tasas.addItems(list(FRECUENCIAS_TASA_VALIDAS))
         self.boton_actualizar_tasas = QPushButton("Actualizar tasas ahora")
         self.boton_actualizar_tasas.clicked.connect(self._actualizar_tasas_ahora)
+        self.boton_abrir_conversor_cfg = QPushButton("Abrir conversor mundial…")
+        self.boton_abrir_conversor_cfg.clicked.connect(lambda: self._abrir_catalogo_mundial("personal"))
         fila_tasas = QHBoxLayout()
         fila_tasas.addWidget(self.frecuencia_tasas, 1)
         fila_tasas.addWidget(self.boton_actualizar_tasas)
+        fila_tasas.addWidget(self.boton_abrir_conversor_cfg)
+
+        fila_visor_cfg = QHBoxLayout()
+        self.cmb_visor_cfg_1 = QComboBox()
+        self.cmb_visor_cfg_2 = QComboBox()
+        self.cmb_visor_cfg_3 = QComboBox()
+        fila_visor_cfg.addWidget(self.cmb_visor_cfg_1, 1)
+        fila_visor_cfg.addWidget(self.cmb_visor_cfg_2, 1)
+        fila_visor_cfg.addWidget(self.cmb_visor_cfg_3, 1)
+        self.lbl_lectura_tasas_vivo = QLabel("")
+        self.lbl_lectura_tasas_vivo.setWordWrap(True)
+        self.lbl_lectura_tasas_vivo.setStyleSheet("font-size: 11px; font-weight: 600;")
+
         form_red.addRow(self.chk_internet)
-        form_red.addRow("URL de tasas JSON:", self.ed_url_tasas)
+        form_red.addRow("Portal de tasas:", self.cmb_portal_tasas)
+        form_red.addRow("", self.lbl_descripcion_portal)
+        form_red.addRow("URL personalizada:", self.ed_url_tasas)
         form_red.addRow("Frecuencia:", fila_tasas)
+        form_red.addRow("3 monedas del visor:", fila_visor_cfg)
+        form_red.addRow("Lectura actual:", self.lbl_lectura_tasas_vivo)
         lay.addWidget(grupo_red)
 
         grupo_ia = QGroupBox("Motor de IA (3 permisos independientes)")
@@ -676,6 +961,8 @@ class DialogoConfiguracion(QDialog):
             (self.moneda_negocio, self.gestor_ajustes.moneda_negocio),
             (self._ctrl_personal["cmb_cta_moneda"], self.gestor_ajustes.moneda_personal),
             (self._ctrl_negocio["cmb_cta_moneda"], self.gestor_ajustes.moneda_negocio),
+            (self._ctrl_personal["cmb_cat_moneda"], self.gestor_ajustes.moneda_personal),
+            (self._ctrl_negocio["cmb_cat_moneda"], self.gestor_ajustes.moneda_negocio),
         ]
         for combo, actual in combos_moneda:
             combo.blockSignals(True)
@@ -690,6 +977,30 @@ class DialogoConfiguracion(QDialog):
                 combo.setCurrentText(actual)
             combo.blockSignals(False)
 
+        # Poblar los 3 selectores del visor superior con todo el catálogo mundial + activas
+        vistos: set[str] = set()
+        entradas_visor: list[tuple[str, str]] = []
+        for moneda in listar_catalogo_monedas():
+            vistos.add(moneda.codigo)
+            entradas_visor.append((f"{moneda.codigo} · {moneda.nombre}", moneda.codigo))
+        for cod in codigos:
+            if cod not in vistos:
+                entradas_visor.append((f"{cod} (personalizada)", cod))
+        visor_actual = self.gestor_ajustes.monedas_visor_superior
+        for combo, seleccionado in zip(
+            (self.cmb_visor_cfg_1, self.cmb_visor_cfg_2, self.cmb_visor_cfg_3),
+            visor_actual,
+        ):
+            combo.blockSignals(True)
+            combo.clear()
+            for etiqueta, cod in entradas_visor:
+                combo.addItem(etiqueta, cod)
+            idx = combo.findData(seleccionado)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+            combo.blockSignals(False)
+        self._actualizar_lectura_tasas_vivo()
+
     def _refrescar_tablas_ambito(self, ambito: str) -> None:
         controles = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
         tabla_cuentas: QTableWidget = controles["tabla_cuentas"]
@@ -698,6 +1009,7 @@ class DialogoConfiguracion(QDialog):
         tabla_cats.setRowCount(0)
         if not self._bd_disponible() or self.gestor_bd is None:
             return
+        dec = self.gestor_ajustes.decimales_monto
         servicio = ServicioFinanzas(self.gestor_bd)
         for fila in servicio.listar_cuentas(solo_activas=False, ambito=ambito):
             i = tabla_cuentas.rowCount()
@@ -708,26 +1020,43 @@ class DialogoConfiguracion(QDialog):
             tabla_cuentas.setItem(i, 1, QTableWidgetItem(str(fila["nombre"])))
             tabla_cuentas.setItem(i, 2, QTableWidgetItem(str(fila["tipo"]).capitalize()))
             tabla_cuentas.setItem(i, 3, QTableWidgetItem(str(fila["codigo_moneda"])))
-            tabla_cuentas.setItem(i, 4, QTableWidgetItem(str(fila["saldo_inicial"])))
+            tabla_cuentas.setItem(
+                i, 4, QTableWidgetItem(formatear_monto_contable(fila["saldo_inicial"], dec))
+            )
         for fila in servicio.listar_categorias(ambito=ambito):
             i = tabla_cats.rowCount()
             tabla_cats.insertRow(i)
+            codigo_mon = str(fila["codigo_moneda"] or self.gestor_ajustes.moneda_personal).strip().upper()
+            frec = str(fila["frecuencia_recurrencia"] or "ninguna")
+            dia_val = int(fila["dia_vencimiento"] or 0)
+            mes_val = int(fila["mes_recurrencia"] or 0)
             item_id = QTableWidgetItem(str(fila["id"]))
             item_id.setData(
                 Qt.ItemDataRole.UserRole,
                 (
                     str(fila["flujo"]),
                     str(fila["grupo_presupuesto"]),
-                    int(fila["dia_vencimiento"] or 0),
+                    codigo_mon,
+                    frec,
+                    dia_val,
+                    mes_val,
                 ),
             )
             tabla_cats.setItem(i, 0, item_id)
             tabla_cats.setItem(i, 1, QTableWidgetItem(str(fila["nombre"])))
             tabla_cats.setItem(i, 2, QTableWidgetItem(str(fila["flujo"]).capitalize()))
             tabla_cats.setItem(i, 3, QTableWidgetItem(str(fila["grupo_presupuesto"]).capitalize()))
-            tabla_cats.setItem(i, 4, QTableWidgetItem(str(fila["presupuesto_mensual"])))
-            dia = fila["dia_vencimiento"]
-            tabla_cats.setItem(i, 5, QTableWidgetItem(str(dia) if dia else "—"))
+            tabla_cats.setItem(i, 4, QTableWidgetItem(codigo_mon))
+            tabla_cats.setItem(
+                i, 5, QTableWidgetItem(formatear_monto_contable(fila["presupuesto_mensual"], dec))
+            )
+            tabla_cats.setItem(
+                i,
+                6,
+                QTableWidgetItem(
+                    describir_recurrencia_categoria(frec, dia_val or None, mes_val or None)
+                ),
+            )
 
     def _actualizar_apariencia_botones_color(self) -> None:
         for clave, boton in self._botones_color.items():
@@ -776,6 +1105,12 @@ class DialogoConfiguracion(QDialog):
             self.ed_nombre_hogar.setText(a.nombre_hogar)
             self._seleccionar_en_combo_por_dato(self.cmb_ambitos, a.ambitos_activos)
             self._seleccionar_en_combo_por_dato(self.cmb_presencia, a.modo_oculto)
+            self.spn_decimales_monto.setValue(a.decimales_monto)
+            for controles in (self._ctrl_personal, self._ctrl_negocio):
+                controles["ed_cta_saldo"].actualizar_decimales(a.decimales_monto)
+                controles["ed_cat_presup"].actualizar_decimales(a.decimales_monto)
+            self.ed_impuesto.actualizar_decimales(a.decimales_monto)
+            self.ed_umbral_inventario.actualizar_decimales(a.decimales_monto)
             self.chk_bandeja.setChecked(a.mostrar_bandeja)
             self.chk_inicio_automatico.setChecked(a.inicio_automatico)
             self.ed_atajo_agenda.setKeySequence(QKeySequence(a.atajo_global_agenda))
@@ -797,6 +1132,16 @@ class DialogoConfiguracion(QDialog):
                 self.cmb_region.setCurrentIndex(0)
 
             self.etiqueta_negocio.setCurrentText(a.etiqueta_ambito_negocio)
+            self.ed_perfil_personal_nombre.setText(a.perfil_personal_nombre)
+            self.ed_perfil_personal_id.setText(a.perfil_personal_identificacion)
+            self.ed_perfil_personal_contacto.setText(a.perfil_personal_contacto)
+            self._ruta_imagen_personal = a.perfil_personal_imagen
+            self.ed_perfil_negocio_nombre.setText(a.perfil_negocio_nombre)
+            self.ed_perfil_negocio_id.setText(a.perfil_negocio_identificacion)
+            self.ed_perfil_negocio_contacto.setText(a.perfil_negocio_contacto)
+            self._ruta_imagen_negocio = a.perfil_negocio_imagen
+            self._actualizar_vista_previa_perfil("personal")
+            self._actualizar_vista_previa_perfil("negocio")
             self.ed_impuesto.setText(formatear_texto_moneda(a.impuesto_predeterminado))
             self.ed_umbral_inventario.setText(formatear_texto_moneda(a.alerta_inventario_minimo))
             self.spn_mes_ejercicio.setValue(a.mes_inicio_ejercicio)
@@ -808,7 +1153,9 @@ class DialogoConfiguracion(QDialog):
             self._actualizar_apariencia_botones_color()
 
             self.chk_internet.setChecked(a.permiso_internet)
+            self._seleccionar_en_combo_por_dato(self.cmb_portal_tasas, a.portal_tasas)
             self.ed_url_tasas.setText(a.url_tasas)
+            self._al_cambiar_portal_tasas()
             self.frecuencia_tasas.setCurrentText(a.frecuencia_tasas)
             self.ed_url_ia.setText(a.url_motor_ia)
             self.ed_modelo_ia.setText(a.modelo_ia)
@@ -873,20 +1220,106 @@ class DialogoConfiguracion(QDialog):
         except (ErrorRedBloqueada, ValueError, OSError) as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
+    def _al_cambiar_portal_tasas(self) -> None:
+        id_portal = str(self.cmb_portal_tasas.currentData() or "global_cripto")
+        portal = obtener_portal_tasas(id_portal)
+        self.lbl_descripcion_portal.setText(portal.descripcion)
+        es_personalizado = id_portal == "personalizado"
+        self.ed_url_tasas.setEnabled(es_personalizado)
+        if not es_personalizado:
+            self.ed_url_tasas.setPlaceholderText(portal.url_principal)
+        else:
+            self.ed_url_tasas.setPlaceholderText("https://.../rates")
+
+    def _actualizar_lectura_tasas_vivo(self) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            self.lbl_lectura_tasas_vivo.setText("Desbloquea la bóveda para consultar tasas.")
+            return
+        servicio = ServicioFinanzas(self.gestor_bd)
+        mapa_bd = servicio.obtener_mapa_monedas()
+        principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
+        cache = self.gestor_ajustes.cache_tasas_mundiales
+        dec = max(2, self.gestor_ajustes.decimales_monto)
+        partes: list[str] = []
+        for codigo in self.gestor_ajustes.monedas_visor_superior:
+            meta = buscar_moneda_catalogo(codigo)
+            simbolo = (
+                str(mapa_bd[codigo]["simbolo"])
+                if codigo in mapa_bd
+                else (meta.simbolo if meta is not None else codigo)
+            )
+            try:
+                tasa = servicio.convertir_entre_monedas(
+                    Decimal("1"), principal, codigo, cache_tasas_usd=cache, decimales=dec
+                )
+                partes.append(f"{codigo}: {simbolo} {formatear_monto_contable(tasa, dec)}")
+            except ValueError:
+                partes.append(f"{codigo}: —")
+        fecha = self.gestor_ajustes.fecha_actualizacion_tasas or "sin sincronizar"
+        self.lbl_lectura_tasas_vivo.setText(f"Base 1 {principal} → " + " · ".join(partes) + f"  ({fecha})")
+
+    def _abrir_catalogo_mundial(self, ambito: str) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Desbloquea la bóveda para abrir el catálogo mundial.")
+            return
+        servicio = ServicioFinanzas(self.gestor_bd)
+        dialogo = DialogoTasasConversorMundial(
+            servicio,
+            self.gestor_ajustes,
+            gestor_temas=self.gestor_temas,
+            parent=self,
+        )
+        dialogo.tasas_o_visor_modificados.connect(self._cargar_monedas_en_selectores)
+        dialogo.tasas_o_visor_modificados.connect(lambda: self._refrescar_tablas_ambito(ambito))
+        dialogo.tasas_o_visor_modificados.connect(self.datos_modificados.emit)
+        dialogo.exec()
+
     def _actualizar_tasas_ahora(self) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
             QMessageBox.information(self, "FDC-SKEMA", "Desbloquea la bóveda para actualizar tasas.")
             return
+        id_portal = str(self.cmb_portal_tasas.currentData() or "global_cripto")
         url = self.ed_url_tasas.text().strip()
-        if not url:
-            QMessageBox.warning(self, "FDC-SKEMA", "Indica la URL JSON de tasas de cambio.")
+        if id_portal == "personalizado" and not url:
+            QMessageBox.warning(self, "FDC-SKEMA", "Indica la URL JSON del portal personalizado.")
             return
         compuerta = obtener_compuerta_red()
         compuerta.configurar(self.chk_internet.isChecked(), self._bd_disponible())
         try:
-            tasas = compuerta.obtener_tasas_remotas(url)
-            total = ServicioFinanzas(self.gestor_bd).actualizar_tasas_monedas(tasas)
-            QMessageBox.information(self, "FDC-SKEMA", f"Tasas actualizadas: {total}.")
+            tasas_usd = compuerta.obtener_tasas_portal(
+                id_portal,
+                url_personalizada=url,
+                codigo_moneda_base="USD",
+            )
+            if not tasas_usd:
+                QMessageBox.information(self, "FDC-SKEMA", "El portal no devolvió tasas válidas.")
+                return
+            self.gestor_ajustes.cache_tasas_mundiales = {
+                cod: formatear_tasa_moneda(val) for cod, val in tasas_usd.items()
+            }
+            self.gestor_ajustes.fecha_actualizacion_tasas = datetime.now().strftime("%Y-%m-%d %H:%M")
+            servicio = ServicioFinanzas(self.gestor_bd)
+            principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
+            tasa_base = convertir_tasa_decimal(tasas_usd.get(principal, Decimal("1.000000")))
+            if principal != "USD" and tasa_base > Decimal("0.000000"):
+                tasas_relativas = {
+                    cod: (val / tasa_base).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
+                    for cod, val in tasas_usd.items()
+                    if val > Decimal("0.000000")
+                }
+                tasas_relativas[principal] = Decimal("1.000000")
+            else:
+                tasas_relativas = tasas_usd
+            total = servicio.actualizar_tasas_monedas(
+                tasas_relativas, tasas_relativas_a_principal=True
+            )
+            self._actualizar_lectura_tasas_vivo()
+            self.datos_modificados.emit()
+            QMessageBox.information(
+                self,
+                "FDC-SKEMA",
+                f"Tasas leídas: {len(tasas_usd)} (monedas locales actualizadas: {total}).",
+            )
         except (ErrorRedBloqueada, ValueError, OSError) as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
@@ -903,7 +1336,26 @@ class DialogoConfiguracion(QDialog):
         if indice_tipo >= 0:
             c["cmb_cta_tipo"].setCurrentIndex(indice_tipo)
         c["cmb_cta_moneda"].setCurrentText(tabla.item(fila, 3).text())
-        c["ed_cta_saldo"].setText(tabla.item(fila, 4).text())
+        c["ed_cta_saldo"].establecer_valor(tabla.item(fila, 4).text())
+        c["lbl_cta_modo"].setText(f"✎ Editando cuenta: {tabla.item(fila, 1).text()}")
+
+    def _iniciar_edicion_cuenta_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cuentas"]
+        if tabla.currentRow() < 0:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona una cuenta de la lista para editar.")
+            return
+        self._cargar_cuenta_seleccionada_rapida(ambito)
+        c["ed_cta_nombre"].setFocus()
+        c["ed_cta_nombre"].selectAll()
+
+    def _cancelar_edicion_cuenta_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        c["tabla_cuentas"].clearSelection()
+        c["tabla_cuentas"].setCurrentCell(-1, -1)
+        c["ed_cta_nombre"].clear()
+        c["ed_cta_saldo"].limpiar_monto()
+        c["lbl_cta_modo"].setText("Modo: Crear nueva cuenta")
 
     def _agregar_cuenta_rapida(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
@@ -915,10 +1367,9 @@ class DialogoConfiguracion(QDialog):
                 tipo=c["cmb_cta_tipo"].currentText(),
                 ambito=ambito,
                 codigo_moneda=c["cmb_cta_moneda"].currentText().strip().upper(),
-                saldo_inicial=c["ed_cta_saldo"].text().strip() or "0.00",
+                saldo_inicial=c["ed_cta_saldo"].texto_canonico(),
             )
-            c["ed_cta_nombre"].clear()
-            c["ed_cta_saldo"].setText("0.00")
+            self._cancelar_edicion_cuenta_rapida(ambito)
             self._refrescar_tablas_ambito(ambito)
             self.datos_modificados.emit()
         except ValueError as error:
@@ -944,7 +1395,7 @@ class DialogoConfiguracion(QDialog):
                 ambito=ambito,
                 codigo_moneda=c["cmb_cta_moneda"].currentText().strip().upper(),
                 activa=activa,
-                saldo_inicial=c["ed_cta_saldo"].text().strip() or "0.00",
+                saldo_inicial=c["ed_cta_saldo"].texto_canonico(),
             )
             self._refrescar_tablas_ambito(ambito)
             for idx in range(tabla.rowCount()):
@@ -966,10 +1417,22 @@ class DialogoConfiguracion(QDialog):
             return
         try:
             ServicioFinanzas(self.gestor_bd).eliminar_cuenta(int(tabla.item(fila, 0).text()))
+            self._cancelar_edicion_cuenta_rapida(ambito)
             self._refrescar_tablas_ambito(ambito)
             self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _aplicar_plantilla_categoria_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        plantilla = c["cmb_cat_plantilla"].currentData()
+        if plantilla is None:
+            return
+        c["ed_cat_nombre"].setText(plantilla.nombre)
+        idx_flujo = c["cmb_cat_flujo"].findText(plantilla.flujo)
+        if idx_flujo >= 0:
+            c["cmb_cat_flujo"].setCurrentIndex(idx_flujo)
+        c["cmb_cat_grupo"].setCurrentText(plantilla.grupo_presupuesto)
 
     def _cargar_categoria_seleccionada_rapida(self, ambito: str) -> None:
         c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
@@ -978,36 +1441,61 @@ class DialogoConfiguracion(QDialog):
         if fila < 0 or tabla.item(fila, 0) is None:
             return
         datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
-        flujo_real = str(datos_extra[0]) if isinstance(datos_extra, tuple) and datos_extra else ""
-        grupo_real = str(datos_extra[1]) if isinstance(datos_extra, tuple) and len(datos_extra) > 1 else ""
-        dia_real = int(datos_extra[2]) if isinstance(datos_extra, tuple) and len(datos_extra) > 2 else 0
+        if not isinstance(datos_extra, tuple) or len(datos_extra) < 6:
+            return
+        flujo_real, grupo_real, moneda_real, frec_real, dia_real, mes_real = datos_extra
         c["ed_cat_nombre"].setText(tabla.item(fila, 1).text())
-        idx_flujo = c["cmb_cat_flujo"].findText(flujo_real)
+        idx_flujo = c["cmb_cat_flujo"].findText(str(flujo_real))
         if idx_flujo >= 0:
             c["cmb_cat_flujo"].setCurrentIndex(idx_flujo)
-        idx_grupo = c["cmb_cat_grupo"].findText(grupo_real)
-        if idx_grupo >= 0:
-            c["cmb_cat_grupo"].setCurrentIndex(idx_grupo)
-        c["ed_cat_presup"].setText(tabla.item(fila, 4).text())
-        c["spn_cat_dia"].setValue(dia_real)
+        c["cmb_cat_grupo"].setCurrentText(str(grupo_real))
+        c["cmb_cat_moneda"].setCurrentText(str(moneda_real))
+        c["ed_cat_presup"].establecer_valor(tabla.item(fila, 5).text())
+        c["sel_cat_recurrencia"].establecer_recurrencia(
+            str(frec_real),
+            int(dia_real) or None,
+            int(mes_real) or None,
+        )
+        c["lbl_cat_modo"].setText(f"✎ Editando categoría: {tabla.item(fila, 1).text()}")
+
+    def _iniciar_edicion_categoria_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cats"]
+        if tabla.currentRow() < 0:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona una categoría de la lista para editar.")
+            return
+        self._cargar_categoria_seleccionada_rapida(ambito)
+        c["ed_cat_nombre"].setFocus()
+        c["ed_cat_nombre"].selectAll()
+
+    def _cancelar_edicion_categoria_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        c["tabla_cats"].clearSelection()
+        c["tabla_cats"].setCurrentCell(-1, -1)
+        c["cmb_cat_plantilla"].setCurrentIndex(0)
+        c["ed_cat_nombre"].clear()
+        c["ed_cat_presup"].limpiar_monto()
+        c["sel_cat_recurrencia"].limpiar()
+        c["lbl_cat_modo"].setText("Modo: Crear nueva categoría")
 
     def _agregar_categoria_rapida(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
             return
         c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
-        dia = c["spn_cat_dia"].value() or None
         try:
+            frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
             ServicioFinanzas(self.gestor_bd).agregar_categoria(
                 nombre=c["ed_cat_nombre"].text(),
                 flujo=c["cmb_cat_flujo"].currentText(),
                 ambito=ambito,
-                grupo_presupuesto=c["cmb_cat_grupo"].currentText(),
-                presupuesto_mensual=c["ed_cat_presup"].text().strip() or "0.00",
+                grupo_presupuesto=c["cmb_cat_grupo"].currentText().strip() or "necesidad",
+                presupuesto_mensual=c["ed_cat_presup"].texto_canonico(),
                 dia_vencimiento=dia,
+                codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
+                frecuencia_recurrencia=frec,
+                mes_recurrencia=mes,
             )
-            c["ed_cat_nombre"].clear()
-            c["ed_cat_presup"].setText("0.00")
-            c["spn_cat_dia"].setValue(0)
+            self._cancelar_edicion_categoria_rapida(ambito)
             self._refrescar_tablas_ambito(ambito)
             self.datos_modificados.emit()
         except ValueError as error:
@@ -1023,16 +1511,19 @@ class DialogoConfiguracion(QDialog):
             QMessageBox.information(self, "FDC-SKEMA", "Selecciona una categoría de la lista para editar.")
             return
         id_categoria = int(tabla.item(fila, 0).text())
-        dia = c["spn_cat_dia"].value() or None
         try:
+            frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
             ServicioFinanzas(self.gestor_bd).editar_categoria(
                 id_categoria=id_categoria,
                 nombre=c["ed_cat_nombre"].text(),
                 flujo=c["cmb_cat_flujo"].currentText(),
                 ambito=ambito,
-                grupo_presupuesto=c["cmb_cat_grupo"].currentText(),
-                presupuesto_mensual=c["ed_cat_presup"].text().strip() or "0.00",
+                grupo_presupuesto=c["cmb_cat_grupo"].currentText().strip() or "necesidad",
+                presupuesto_mensual=c["ed_cat_presup"].texto_canonico(),
                 dia_vencimiento=dia,
+                codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
+                frecuencia_recurrencia=frec,
+                mes_recurrencia=mes,
             )
             self._refrescar_tablas_ambito(ambito)
             for idx in range(tabla.rowCount()):
@@ -1054,6 +1545,7 @@ class DialogoConfiguracion(QDialog):
             return
         try:
             ServicioFinanzas(self.gestor_bd).eliminar_categoria(int(tabla.item(fila, 0).text()))
+            self._cancelar_edicion_categoria_rapida(ambito)
             self._refrescar_tablas_ambito(ambito)
             self.datos_modificados.emit()
         except ValueError as error:
@@ -1066,12 +1558,9 @@ class DialogoConfiguracion(QDialog):
             conservar_monedas=conservar_monedas,
             crear_respaldo_previo=True,
         )
-        for controles in (self._ctrl_personal, self._ctrl_negocio):
-            controles["ed_cta_nombre"].clear()
-            controles["ed_cta_saldo"].setText("0.00")
-            controles["ed_cat_nombre"].clear()
-            controles["ed_cat_presup"].setText("0.00")
-            controles["spn_cat_dia"].setValue(0)
+        for ambito in ("personal", "negocio"):
+            self._cancelar_edicion_cuenta_rapida(ambito)
+            self._cancelar_edicion_categoria_rapida(ambito)
         self._cargar_monedas_en_selectores()
         self._refrescar_tablas_ambito("personal")
         self._refrescar_tablas_ambito("negocio")
@@ -1246,6 +1735,7 @@ class DialogoConfiguracion(QDialog):
                 "nombre_hogar": self.ed_nombre_hogar.text().strip() or "Mi hogar",
                 "ambitos_activos": self.cmb_ambitos.currentData(),
                 "modo_oculto": bool(self.cmb_presencia.currentData()),
+                "decimales_monto": self.spn_decimales_monto.value(),
                 "mostrar_bandeja": self.chk_bandeja.isChecked(),
                 "inicio_automatico": self.chk_inicio_automatico.isChecked(),
                 "atajo_global_agenda": self.ed_atajo_agenda.keySequence().toString() or "Ctrl+Alt+A",
@@ -1256,16 +1746,30 @@ class DialogoConfiguracion(QDialog):
                 "itinerario_hora_fin": fin,
                 "territorio": self._codigo_region_actual(),
                 "etiqueta_ambito_negocio": self.etiqueta_negocio.currentText(),
+                "perfil_personal_nombre": self.ed_perfil_personal_nombre.text().strip(),
+                "perfil_personal_identificacion": self.ed_perfil_personal_id.text().strip(),
+                "perfil_personal_contacto": self.ed_perfil_personal_contacto.text().strip(),
+                "perfil_personal_imagen": self._ruta_imagen_personal,
+                "perfil_negocio_nombre": self.ed_perfil_negocio_nombre.text().strip(),
+                "perfil_negocio_identificacion": self.ed_perfil_negocio_id.text().strip(),
+                "perfil_negocio_contacto": self.ed_perfil_negocio_contacto.text().strip(),
+                "perfil_negocio_imagen": self._ruta_imagen_negocio,
                 "moneda_personal": moneda_personal,
                 "moneda_negocio": moneda_negocio,
-                "impuesto_predeterminado": formatear_texto_moneda(self.ed_impuesto.text()),
-                "alerta_inventario_minimo": formatear_texto_moneda(self.ed_umbral_inventario.text()),
+                "impuesto_predeterminado": formatear_texto_moneda(self.ed_impuesto.texto_canonico()),
+                "alerta_inventario_minimo": formatear_texto_moneda(self.ed_umbral_inventario.texto_canonico()),
                 "mes_inicio_ejercicio": self.spn_mes_ejercicio.value(),
                 "tema": tema_elegido,
                 "transparencia_widget": self.chk_transparencia_widget.isChecked(),
                 "opacidad_widget": self.spn_opacidad_widget.value(),
                 "colores_personalizados": dict(self._colores_trabajo),
                 "permiso_internet": self.chk_internet.isChecked(),
+                "portal_tasas": str(self.cmb_portal_tasas.currentData() or "global_cripto"),
+                "monedas_visor_superior": [
+                    str(self.cmb_visor_cfg_1.currentData() or "VES"),
+                    str(self.cmb_visor_cfg_2.currentData() or "USD"),
+                    str(self.cmb_visor_cfg_3.currentData() or "USDT"),
+                ],
                 "url_tasas": self.ed_url_tasas.text().strip(),
                 "frecuencia_tasas": self.frecuencia_tasas.currentText(),
                 "url_motor_ia": self.ed_url_ia.text().strip(),
@@ -1289,6 +1793,7 @@ class DialogoConfiguracion(QDialog):
         )
         if self.gestor_temas is not None:
             self.gestor_temas.aplicar()
+        establecer_decimales_monto_ui(self.spn_decimales_monto.value())
         self.configuracion_aplicada.emit()
         self.accept()
 

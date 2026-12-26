@@ -574,6 +574,38 @@ QFrame#tarjetaAsuntoDia {{
 QFrame#tarjetaAsuntoDia:hover {{
     border-color: {p.acento};
 }}
+QLineEdit#campoMontoContable {{
+    font-weight: 600;
+    padding: 4px 7px;
+}}
+QFrame#barraVisorTasas {{
+    background-color: {fondo_alterno};
+    border: 1px solid {borde_suave};
+    border-radius: 3px;
+}}
+QFrame#barraVisorTasas:hover {{
+    border: 1px solid {p.acento};
+    background-color: {fondo_hover};
+}}
+QLabel#chipMonedaVisor {{
+    font-size: 11px;
+    font-weight: 600;
+    color: {p.texto};
+    padding: 1px 3px;
+}}
+QLabel#separadorVisorTasas {{
+    color: {p.texto_atenuado};
+    font-size: 11px;
+}}
+QFrame#insigniaIdentidadAmbito {{
+    background-color: {fondo_alterno};
+    border: 1px solid {borde_suave};
+    border-radius: 3px;
+}}
+QFrame#insigniaIdentidadAmbito:hover {{
+    border: 1px solid {p.acento};
+    background-color: {fondo_hover};
+}}
 QCalendarWidget {{
     background-color: {fondo_panel};
     border: 1px solid {borde_suave};

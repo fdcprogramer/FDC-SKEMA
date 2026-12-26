@@ -15,6 +15,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from fdc_skema.nucleo.base_datos import GestorBaseDatos, convertir_a_decimal
+from fdc_skema.nucleo.catalogo_monedas import (
+    categoria_vence_en_fecha,
+    rango_periodo_recurrencia,
+)
 from fdc_skema.nucleo.compuerta_red import CompuertaRed, obtener_compuerta_red
 
 TIPOS_REGISTRO_VALIDOS = ("tarea", "evento", "fecha")
@@ -346,36 +350,46 @@ class ServicioAgenda:
                     )
                 )
 
-            condicion_dia = (
-                "c.dia_vencimiento >= ?"
-                if fecha_obj.day == ultimo_dia_mes
-                else "c.dia_vencimiento = ?"
-            )
-            sql_fijos = f"""
-                SELECT c.id, c.nombre, c.flujo, c.ambito, c.presupuesto_mensual
+            sql_fijos = """
+                SELECT c.id, c.nombre, c.flujo, c.ambito, c.presupuesto_mensual,
+                       c.codigo_moneda, c.dia_vencimiento, c.frecuencia_recurrencia,
+                       c.mes_recurrencia
                 FROM categorias c
                 WHERE c.dia_vencimiento IS NOT NULL
-                  AND {condicion_dia}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM movimientos m
-                      WHERE m.id_categoria = c.id
-                        AND m.estado_pago = 'pagado'
-                        AND substr(m.fecha, 1, 7) = ?
-                  )
+                   OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
             """
-            params_fijos: list[object] = [fecha_obj.day, prefijo_mes]
+            params_fijos: list[object] = []
             if ambito_limpio:
                 sql_fijos += " AND c.ambito = ?"
                 params_fijos.append(ambito_limpio)
             sql_fijos += " ORDER BY c.id ASC;"
             for fila in conexion.execute(sql_fijos, params_fijos).fetchall():
+                frec_cat = str(fila["frecuencia_recurrencia"] or "")
+                dia_cat = fila["dia_vencimiento"]
+                mes_cat = fila["mes_recurrencia"]
+                if not categoria_vence_en_fecha(frec_cat, dia_cat, mes_cat, fecha_obj):
+                    continue
+                inicio_per, fin_per = rango_periodo_recurrencia(frec_cat, dia_cat, fecha_obj)
+                pagado = conexion.execute(
+                    """
+                    SELECT 1 FROM movimientos
+                    WHERE id_categoria = ?
+                      AND estado_pago = 'pagado'
+                      AND fecha BETWEEN ? AND ?
+                    LIMIT 1;
+                    """,
+                    (int(fila["id"]), inicio_per, fin_per),
+                ).fetchone()
+                if pagado is not None:
+                    continue
+                moneda_cat = str(fila["codigo_moneda"] or "").strip().upper() or moneda_principal
                 compromisos.append(
                     CompromisoFinancieroDia(
                         origen="pago_fijo",
                         id_referencia=int(fila["id"]),
                         concepto=f"Pago fijo: {fila['nombre']}",
                         monto=convertir_a_decimal(fila["presupuesto_mensual"]),
-                        codigo_moneda=moneda_principal,
+                        codigo_moneda=moneda_cat,
                         ambito=str(fila["ambito"]),
                         tipo_flujo=str(fila["flujo"]),
                         vencido=fecha_obj < hoy,
@@ -476,27 +490,42 @@ class ServicioAgenda:
                     casilla.total_pendientes += 1
 
             sql_fijos = """
-                SELECT c.dia_vencimiento
+                SELECT c.id, c.dia_vencimiento, c.frecuencia_recurrencia, c.mes_recurrencia
                 FROM categorias c
                 WHERE c.dia_vencimiento IS NOT NULL
-                  AND NOT EXISTS (
-                      SELECT 1 FROM movimientos m
-                      WHERE m.id_categoria = c.id
-                        AND m.estado_pago = 'pagado'
-                        AND substr(m.fecha, 1, 7) = ?
-                  )
+                   OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
             """
-            params_fijos: list[object] = [prefijo_mes]
+            params_fijos: list[object] = []
             if ambito_limpio:
                 sql_fijos += " AND c.ambito = ?"
                 params_fijos.append(ambito_limpio)
-            for fila in conexion.execute(sql_fijos, params_fijos).fetchall():
-                dia_ajustado = min(max(int(fila["dia_vencimiento"]), 1), ultimo_dia)
-                casilla = obtener_casilla(dia_ajustado)
-                if date(anio, mes, dia_ajustado) < hoy:
-                    casilla.total_vencidos += 1
-                else:
-                    casilla.total_pendientes += 1
+            filas_fijos = conexion.execute(sql_fijos, params_fijos).fetchall()
+            for fila in filas_fijos:
+                frec_cat = str(fila["frecuencia_recurrencia"] or "")
+                dia_cat = fila["dia_vencimiento"]
+                mes_cat = fila["mes_recurrencia"]
+                for dia_num in range(1, ultimo_dia + 1):
+                    fecha_eval = date(anio, mes, dia_num)
+                    if not categoria_vence_en_fecha(frec_cat, dia_cat, mes_cat, fecha_eval):
+                        continue
+                    inicio_per, fin_per = rango_periodo_recurrencia(frec_cat, dia_cat, fecha_eval)
+                    pagado = conexion.execute(
+                        """
+                        SELECT 1 FROM movimientos
+                        WHERE id_categoria = ?
+                          AND estado_pago = 'pagado'
+                          AND fecha BETWEEN ? AND ?
+                        LIMIT 1;
+                        """,
+                        (int(fila["id"]), inicio_per, fin_per),
+                    ).fetchone()
+                    if pagado is not None:
+                        continue
+                    casilla = obtener_casilla(dia_num)
+                    if fecha_eval < hoy:
+                        casilla.total_vencidos += 1
+                    else:
+                        casilla.total_pendientes += 1
 
             sql_deudas = """
                 SELECT dia_corte, saldo_pendiente

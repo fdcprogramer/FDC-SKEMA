@@ -10,19 +10,19 @@
 
 1. **Paquete `.deb` (Kubuntu, Ubuntu, Debian, Linux Mint, KDE neon):**
    ```bash
-   sudo apt install ./dist/fdc-skema_0.1.0_amd64.deb
+   sudo apt install ./dist/fdc-skema_0.1.1_amd64.deb
    ```
    Aparecerá en el menú de aplicaciones bajo **Oficina / Finanzas** como **FDC-SKEMA**.
 2. **Paquete `.AppImage` (cualquier distribución Linux):**
    ```bash
-   chmod +x ./dist/FDC-SKEMA-0.1.0-x86_64.AppImage
-   ./dist/FDC-SKEMA-0.1.0-x86_64.AppImage
+   chmod +x ./dist/FDC-SKEMA-0.1.1-x86_64.AppImage
+   ./dist/FDC-SKEMA-0.1.1-x86_64.AppImage
    ```
    No requiere `libfuse2`: si no está instalado `squashfuse`, utiliza `unsquashfs` (paquete `squashfs-tools`) para preparar una caché privada en `$XDG_CACHE_HOME/fdc-skema/` y reutilizarla en los siguientes arranques.
 3. **Archivo portable `.tar.gz`:**
    ```bash
-   tar -xzf ./dist/fdc-skema-0.1.0-linux-x86_64.tar.gz
-   ./fdc-skema-0.1.0-linux-x86_64/fdc-skema
+   tar -xzf ./dist/fdc-skema-0.1.1-linux-x86_64.tar.gz
+   ./fdc-skema-0.1.1-linux-x86_64/fdc-skema
    ```
 4. **Desde el código fuente (desarrolladores):**
    ```bash
@@ -81,12 +81,13 @@ Todas las divisiones internas son arrastrables, no colapsables y recuerdan sus p
 En la cabecera puedes alternar con un clic (o `Ctrl+Alt+1` / `Ctrl+Alt+2`) entre **Personal** y **Negocio/Empresa**. Debajo se encuentra la barra de pestañas (`Ctrl+1…8`):
 
 #### En `Personal`
-1. **Resumen Financiero (`Ctrl+1`):** tarjetas métricas (Ingresos, Gastos, Flujo neto, Liquidez, Patrimonio neto y salud presupuestaria), 3 gráficos vectoriales nativos (**Ingresos vs. Gastos 6 meses**, **Gastos vs. Presupuesto** y **Liquidez por cuenta**), saldos reales, alertas y ejecución del presupuesto.
-2. **Movimientos (`Ctrl+2`):** libro diario con ingresos, gastos y transferencias multimoneda limpias (las transferencias internas nunca inflan ingresos ni gastos), filtros, abonos parciales y botón para liquidar pendientes.
-3. **Cuentas y Presupuestos (`Ctrl+3`):** gestión libre de monedas (`codigo`, `nombre`, `simbolo`, `tasa_referencia`, divisa principal), cuentas, categorías, presupuestos mensuales y días de vencimiento fijos (`1…31`).
-4. **Metas, Deudas y Patrimonio (`Ctrl+4`):** metas de ahorro con abonos, registro de activos/pasivos, cálculo de patrimonio neto consolidado y comparador matemático de deudas (**Pago Mínimo vs. Avalancha vs. Bola de Nieve** con aporte extra mensual).
-5. **Capacidad de Endeudamiento (`Ctrl+5`):** simulador bancario basado en **DTI** (*Debt-to-Income*), evaluando ingresos, gastos fijos, cuotas vigentes, tasa anual, plazo y perfil de riesgo (`conservador`, `estandar`, `flexible`) para determinar la cuota máxima segura, monto financiable y dictamen (`viable`, `limite`, `no_viable`).
-6. **Reportes y Datos (`Ctrl+6`):** reportes ejecutivos imprimibles en **PDF**, importación/exportación **CSV** (deduplicación `SHA-256`), importación/exportación **iCalendar `.ics`** (RFC 5545), respaldos transaccionales SQLite, vista completa de agenda y panel de **Asistente IA** (si algún permiso IA está activo).
+1. **Resumen Financiero (`Ctrl+1`):** tarjetas métricas, 3 gráficos vectoriales nativos, saldos reales, alertas y ejecución del presupuesto.
+2. **Movimientos (`Ctrl+2`):** libro diario con ingresos, gastos y transferencias multimoneda limpias, creación rápida de categorías (`+`), filtros, abonos parciales y liquidación de pendientes.
+3. **Cuentas y Presupuestos (`Ctrl+3`):** gestión libre de monedas (incl. catálogo mundial de 160+ divisas), cuentas, categorías libres con divisa propia, presupuestos y recurrencias reales (mensual, quincenal, semanal, bimestral, trimestral, anual).
+4. **Estados de Cuenta (`Ctrl+4`):** reporte detallado por cuenta individual con saldo apertura, entradas (`+`), salidas (`−`), saldo corrido, conciliación bancaria (`✓`, diferencia en vivo y ajuste), plantilla oficial CSV, importación/exportación CSV por cuenta, exportación global y PDF con encabezado de perfil.
+5. **Metas, Deudas y Patrimonio (`Ctrl+5`):** metas de ahorro con abonos, activos/pasivos, patrimonio neto consolidado y comparador de deudas (**Pago Mínimo vs. Avalancha vs. Bola de Nieve**).
+6. **Capacidad de Endeudamiento (`Ctrl+6`):** simulador bancario **DTI** (*Debt-to-Income*) con perfil de riesgo y dictamen.
+7. **Reportes y Datos (`Ctrl+7`):** reportes ejecutivos en **PDF** identificados con tu perfil o logo de negocio, CSV (`SHA-256`), `.ics` (RFC 5545), respaldos SQLite, agenda completa y panel **Asistente IA**.
 
 #### En `Negocio` / `Empresa`
 Incluye todas las vistas anteriores más **Contactos e Inventario** (`Ctrl+4`):
