@@ -554,6 +554,9 @@ def main() -> None:
         programar_temporizador_tasas()
 
     dialogo_configuracion.configuracion_aplicada.connect(aplicar_configuracion_viva)
+    dialogo_configuracion.datos_modificados.connect(
+        lambda: (widget.refrescar(), ventana.refrescar_todo())
+    )
     dialogo_configuracion.bloqueo_solicitado.connect(bloquear_boveda_activa)
     widget.solicitar_configuracion.connect(dialogo_configuracion.exec)
     widget.solicitar_panel.connect(abrir_ambito)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -760,6 +761,76 @@ class GestorBaseDatos:
             if residuo.exists():
                 residuo.unlink()
         self.inicializar_esquema()
+
+    def purgar_datos_operativos(
+        self,
+        conservar_monedas: bool = False,
+        crear_respaldo_previo: bool = True,
+    ) -> Path | None:
+        """Vacía todas las tablas operativas dejando opcionalmente el catálogo de monedas.
+
+        Siempre conserva secretos de seguridad (2FA TOTP y clave API cifrada).
+        Si `crear_respaldo_previo` es True, guarda una copia previa cifrada (`.boveda`)
+        o en SQLite plano (`.sqlite3`) dentro de `respaldos_purga/`.
+        """
+        if self.tiene_boveda and not self.boveda_desbloqueada:
+            raise ErrorBovedaBloqueada("Desbloquee la bóveda antes de purgar los datos.")
+
+        ruta_respaldo: Path | None = None
+        if crear_respaldo_previo:
+            carpeta_respaldo = self.ruta_bd.parent / "respaldos_purga"
+            carpeta_respaldo.mkdir(parents=True, exist_ok=True, mode=0o700)
+            sello = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            if self.tiene_boveda:
+                self._persistir_memoria_activa()
+                ruta_respaldo = carpeta_respaldo / f"respaldo_previo_purga_{sello}.boveda"
+                self._escritura_atomica(ruta_respaldo, self.ruta_boveda.read_bytes())
+            else:
+                self.inicializar_esquema()
+                ruta_respaldo = carpeta_respaldo / f"respaldo_previo_purga_{sello}.sqlite3"
+                self.respaldar_a_archivo(ruta_respaldo)
+
+        tablas_a_vaciar = (
+            "movimientos",
+            "inventario",
+            "contactos",
+            "metas_ahorro",
+            "deudas",
+            "elementos_patrimonio",
+            "eventos_agenda",
+            "notas_cuaderno",
+            "categorias",
+            "cuentas",
+        )
+        with self.conectar() as conexion:
+            for tabla in tablas_a_vaciar:
+                conexion.execute(f"DELETE FROM {tabla};")
+            existe_secuencia = conexion.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence';"
+            ).fetchone()
+            if existe_secuencia is not None:
+                marcadores = ", ".join("?" for _ in tablas_a_vaciar)
+                conexion.execute(
+                    f"DELETE FROM sqlite_sequence WHERE name IN ({marcadores});",
+                    tablas_a_vaciar,
+                )
+            if not conservar_monedas:
+                conexion.execute("DELETE FROM monedas;")
+                conexion.execute(
+                    "DELETE FROM configuracion_segura WHERE clave = ?;",
+                    (CLAVE_MONEDAS_SEMBRADAS,),
+                )
+                self._cargar_monedas_si_vacias(conexion)
+
+        if self._conexion_memoria is None and self.ruta_bd.exists():
+            conexion_compacta = sqlite3.connect(self.ruta_bd, timeout=5)
+            try:
+                conexion_compacta.execute("VACUUM;")
+                conexion_compacta.commit()
+            finally:
+                conexion_compacta.close()
+
+        return ruta_respaldo
 
     def obtener_configuracion_segura(self, clave: str, por_defecto: str = "") -> str:
         with self.conectar() as conexion:

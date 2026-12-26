@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShowEvent
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -103,6 +105,7 @@ class DialogoConfiguracion(QDialog):
 
     configuracion_aplicada = Signal()
     bloqueo_solicitado = Signal()
+    datos_modificados = Signal()
 
     def __init__(
         self,
@@ -183,8 +186,16 @@ class DialogoConfiguracion(QDialog):
     # Sección 1: General
     # ------------------------------------------------------------------
     def _crear_general(self) -> QWidget:
+        panel_scroll = QWidget()
+        raiz = QVBoxLayout(panel_scroll)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+
         panel = QWidget()
-        formulario = QFormLayout(panel)
+        lay_panel = QVBoxLayout(panel)
+        formulario = QFormLayout()
         formulario.setSpacing(10)
 
         self.ed_nombre_hogar = QLineEdit()
@@ -277,7 +288,34 @@ class DialogoConfiguracion(QDialog):
         formulario.addRow("Fin del itinerario:", self.hora_fin)
         formulario.addRow("País / región (ISO-2):", fila_region)
         formulario.addRow("", nota_region)
-        return panel
+        lay_panel.addLayout(formulario)
+
+        grupo_purga = QGroupBox("Mantenimiento de datos (empezar desde cero)")
+        lay_purga = QVBoxLayout(grupo_purga)
+        desc_purga = QLabel(
+            "Elimina todas las cuentas, categorías, movimientos, contactos, inventario, "
+            "metas, deudas, patrimonio, eventos y notas para comenzar con tus datos reales. "
+            "Antes de purgar se crea automáticamente una copia de respaldo en respaldos_purga/."
+        )
+        desc_purga.setWordWrap(True)
+        self.chk_conservar_monedas_purga = QCheckBox(
+            "Conservar mi catálogo actual de monedas"
+        )
+        self.chk_conservar_monedas_purga.setChecked(False)
+        self.boton_purgar_datos = QPushButton("Purgar todos los datos y empezar de cero…")
+        self.boton_purgar_datos.clicked.connect(self._confirmar_y_purgar_datos)
+        lay_purga.addWidget(desc_purga)
+        lay_purga.addWidget(self.chk_conservar_monedas_purga)
+        fila_btn_purga = QHBoxLayout()
+        fila_btn_purga.addWidget(self.boton_purgar_datos)
+        fila_btn_purga.addStretch(1)
+        lay_purga.addLayout(fila_btn_purga)
+        lay_panel.addWidget(grupo_purga)
+        lay_panel.addStretch(1)
+
+        area.setWidget(panel)
+        raiz.addWidget(area)
+        return panel_scroll
 
     # ------------------------------------------------------------------
     # Secciones 2 y 3: Personal y Negocio (con QSplitter rápido)
@@ -302,6 +340,7 @@ class DialogoConfiguracion(QDialog):
         ed_cta_saldo = QLineEdit("0.00")
         ed_cta_saldo.setPlaceholderText("Saldo inicial")
         btn_cta_agregar = QPushButton("Agregar")
+        btn_cta_editar = QPushButton("Guardar cambios")
         btn_cta_eliminar = QPushButton("Eliminar")
         fila_cta.addWidget(ed_cta_nombre, 2)
         fila_cta.addWidget(cmb_cta_tipo, 1)
@@ -311,6 +350,7 @@ class DialogoConfiguracion(QDialog):
         fila_cta_btn = QHBoxLayout()
         fila_cta_btn.addStretch(1)
         fila_cta_btn.addWidget(btn_cta_eliminar)
+        fila_cta_btn.addWidget(btn_cta_editar)
         fila_cta_btn.addWidget(btn_cta_agregar)
         lay_cuentas.addLayout(fila_cta_btn)
         tabla_cuentas = _crear_tabla_compacta(["ID", "Cuenta", "Tipo", "Moneda", "Saldo inicial"])
@@ -339,9 +379,11 @@ class DialogoConfiguracion(QDialog):
         lay_cats.addLayout(fila_cat)
         fila_cat_btn = QHBoxLayout()
         btn_cat_agregar = QPushButton("Agregar")
+        btn_cat_editar = QPushButton("Guardar cambios")
         btn_cat_eliminar = QPushButton("Eliminar")
         fila_cat_btn.addStretch(1)
         fila_cat_btn.addWidget(btn_cat_eliminar)
+        fila_cat_btn.addWidget(btn_cat_editar)
         fila_cat_btn.addWidget(btn_cat_agregar)
         lay_cats.addLayout(fila_cat_btn)
         tabla_cats = _crear_tabla_compacta(["ID", "Categoría", "Flujo", "Grupo", "Tope", "Día fijo"])
@@ -354,9 +396,17 @@ class DialogoConfiguracion(QDialog):
             divisor.setSizes([380, 420])
 
         btn_cta_agregar.clicked.connect(lambda: self._agregar_cuenta_rapida(ambito))
+        btn_cta_editar.clicked.connect(lambda: self._editar_cuenta_rapida(ambito))
         btn_cta_eliminar.clicked.connect(lambda: self._eliminar_cuenta_rapida(ambito))
+        tabla_cuentas.itemSelectionChanged.connect(
+            lambda: self._cargar_cuenta_seleccionada_rapida(ambito)
+        )
         btn_cat_agregar.clicked.connect(lambda: self._agregar_categoria_rapida(ambito))
+        btn_cat_editar.clicked.connect(lambda: self._editar_categoria_rapida(ambito))
         btn_cat_eliminar.clicked.connect(lambda: self._eliminar_categoria_rapida(ambito))
+        tabla_cats.itemSelectionChanged.connect(
+            lambda: self._cargar_categoria_seleccionada_rapida(ambito)
+        )
 
         controles.update(
             {
@@ -364,12 +414,14 @@ class DialogoConfiguracion(QDialog):
                 "cmb_cta_tipo": cmb_cta_tipo,
                 "cmb_cta_moneda": cmb_cta_moneda,
                 "ed_cta_saldo": ed_cta_saldo,
+                "btn_cta_editar": btn_cta_editar,
                 "tabla_cuentas": tabla_cuentas,
                 "ed_cat_nombre": ed_cat_nombre,
                 "cmb_cat_flujo": cmb_cat_flujo,
                 "cmb_cat_grupo": cmb_cat_grupo,
                 "ed_cat_presup": ed_cat_presup,
                 "spn_cat_dia": spn_cat_dia,
+                "btn_cat_editar": btn_cat_editar,
                 "tabla_cats": tabla_cats,
             }
         )
@@ -650,7 +702,9 @@ class DialogoConfiguracion(QDialog):
         for fila in servicio.listar_cuentas(solo_activas=False, ambito=ambito):
             i = tabla_cuentas.rowCount()
             tabla_cuentas.insertRow(i)
-            tabla_cuentas.setItem(i, 0, QTableWidgetItem(str(fila["id"])))
+            item_id = QTableWidgetItem(str(fila["id"]))
+            item_id.setData(Qt.ItemDataRole.UserRole, (str(fila["tipo"]), bool(fila["activa"])))
+            tabla_cuentas.setItem(i, 0, item_id)
             tabla_cuentas.setItem(i, 1, QTableWidgetItem(str(fila["nombre"])))
             tabla_cuentas.setItem(i, 2, QTableWidgetItem(str(fila["tipo"]).capitalize()))
             tabla_cuentas.setItem(i, 3, QTableWidgetItem(str(fila["codigo_moneda"])))
@@ -658,7 +712,16 @@ class DialogoConfiguracion(QDialog):
         for fila in servicio.listar_categorias(ambito=ambito):
             i = tabla_cats.rowCount()
             tabla_cats.insertRow(i)
-            tabla_cats.setItem(i, 0, QTableWidgetItem(str(fila["id"])))
+            item_id = QTableWidgetItem(str(fila["id"]))
+            item_id.setData(
+                Qt.ItemDataRole.UserRole,
+                (
+                    str(fila["flujo"]),
+                    str(fila["grupo_presupuesto"]),
+                    int(fila["dia_vencimiento"] or 0),
+                ),
+            )
+            tabla_cats.setItem(i, 0, item_id)
             tabla_cats.setItem(i, 1, QTableWidgetItem(str(fila["nombre"])))
             tabla_cats.setItem(i, 2, QTableWidgetItem(str(fila["flujo"]).capitalize()))
             tabla_cats.setItem(i, 3, QTableWidgetItem(str(fila["grupo_presupuesto"]).capitalize()))
@@ -827,6 +890,21 @@ class DialogoConfiguracion(QDialog):
         except (ErrorRedBloqueada, ValueError, OSError) as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
+    def _cargar_cuenta_seleccionada_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cuentas"]
+        fila = tabla.currentRow()
+        if fila < 0 or tabla.item(fila, 0) is None:
+            return
+        datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
+        tipo_real = str(datos_extra[0]) if isinstance(datos_extra, tuple) and datos_extra else ""
+        c["ed_cta_nombre"].setText(tabla.item(fila, 1).text())
+        indice_tipo = c["cmb_cta_tipo"].findText(tipo_real)
+        if indice_tipo >= 0:
+            c["cmb_cta_tipo"].setCurrentIndex(indice_tipo)
+        c["cmb_cta_moneda"].setCurrentText(tabla.item(fila, 3).text())
+        c["ed_cta_saldo"].setText(tabla.item(fila, 4).text())
+
     def _agregar_cuenta_rapida(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
             return
@@ -842,6 +920,39 @@ class DialogoConfiguracion(QDialog):
             c["ed_cta_nombre"].clear()
             c["ed_cta_saldo"].setText("0.00")
             self._refrescar_tablas_ambito(ambito)
+            self.datos_modificados.emit()
+        except ValueError as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _editar_cuenta_rapida(self, ambito: str) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cuentas"]
+        fila = tabla.currentRow()
+        if fila < 0 or tabla.item(fila, 0) is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona una cuenta de la lista para editar.")
+            return
+        id_cuenta = int(tabla.item(fila, 0).text())
+        datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
+        activa = bool(datos_extra[1]) if isinstance(datos_extra, tuple) and len(datos_extra) > 1 else True
+        try:
+            ServicioFinanzas(self.gestor_bd).editar_cuenta(
+                id_cuenta=id_cuenta,
+                nombre=c["ed_cta_nombre"].text(),
+                tipo=c["cmb_cta_tipo"].currentText(),
+                ambito=ambito,
+                codigo_moneda=c["cmb_cta_moneda"].currentText().strip().upper(),
+                activa=activa,
+                saldo_inicial=c["ed_cta_saldo"].text().strip() or "0.00",
+            )
+            self._refrescar_tablas_ambito(ambito)
+            for idx in range(tabla.rowCount()):
+                item = tabla.item(idx, 0)
+                if item is not None and item.text() == str(id_cuenta):
+                    tabla.selectRow(idx)
+                    break
+            self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
@@ -856,8 +967,29 @@ class DialogoConfiguracion(QDialog):
         try:
             ServicioFinanzas(self.gestor_bd).eliminar_cuenta(int(tabla.item(fila, 0).text()))
             self._refrescar_tablas_ambito(ambito)
+            self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _cargar_categoria_seleccionada_rapida(self, ambito: str) -> None:
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cats"]
+        fila = tabla.currentRow()
+        if fila < 0 or tabla.item(fila, 0) is None:
+            return
+        datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
+        flujo_real = str(datos_extra[0]) if isinstance(datos_extra, tuple) and datos_extra else ""
+        grupo_real = str(datos_extra[1]) if isinstance(datos_extra, tuple) and len(datos_extra) > 1 else ""
+        dia_real = int(datos_extra[2]) if isinstance(datos_extra, tuple) and len(datos_extra) > 2 else 0
+        c["ed_cat_nombre"].setText(tabla.item(fila, 1).text())
+        idx_flujo = c["cmb_cat_flujo"].findText(flujo_real)
+        if idx_flujo >= 0:
+            c["cmb_cat_flujo"].setCurrentIndex(idx_flujo)
+        idx_grupo = c["cmb_cat_grupo"].findText(grupo_real)
+        if idx_grupo >= 0:
+            c["cmb_cat_grupo"].setCurrentIndex(idx_grupo)
+        c["ed_cat_presup"].setText(tabla.item(fila, 4).text())
+        c["spn_cat_dia"].setValue(dia_real)
 
     def _agregar_categoria_rapida(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
@@ -877,6 +1009,38 @@ class DialogoConfiguracion(QDialog):
             c["ed_cat_presup"].setText("0.00")
             c["spn_cat_dia"].setValue(0)
             self._refrescar_tablas_ambito(ambito)
+            self.datos_modificados.emit()
+        except ValueError as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _editar_categoria_rapida(self, ambito: str) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cats"]
+        fila = tabla.currentRow()
+        if fila < 0 or tabla.item(fila, 0) is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona una categoría de la lista para editar.")
+            return
+        id_categoria = int(tabla.item(fila, 0).text())
+        dia = c["spn_cat_dia"].value() or None
+        try:
+            ServicioFinanzas(self.gestor_bd).editar_categoria(
+                id_categoria=id_categoria,
+                nombre=c["ed_cat_nombre"].text(),
+                flujo=c["cmb_cat_flujo"].currentText(),
+                ambito=ambito,
+                grupo_presupuesto=c["cmb_cat_grupo"].currentText(),
+                presupuesto_mensual=c["ed_cat_presup"].text().strip() or "0.00",
+                dia_vencimiento=dia,
+            )
+            self._refrescar_tablas_ambito(ambito)
+            for idx in range(tabla.rowCount()):
+                item = tabla.item(idx, 0)
+                if item is not None and item.text() == str(id_categoria):
+                    tabla.selectRow(idx)
+                    break
+            self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
@@ -891,8 +1055,67 @@ class DialogoConfiguracion(QDialog):
         try:
             ServicioFinanzas(self.gestor_bd).eliminar_categoria(int(tabla.item(fila, 0).text()))
             self._refrescar_tablas_ambito(ambito)
+            self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def ejecutar_purga_datos(self, conservar_monedas: bool = False) -> Path | None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return None
+        ruta_respaldo = self.gestor_bd.purgar_datos_operativos(
+            conservar_monedas=conservar_monedas,
+            crear_respaldo_previo=True,
+        )
+        for controles in (self._ctrl_personal, self._ctrl_negocio):
+            controles["ed_cta_nombre"].clear()
+            controles["ed_cta_saldo"].setText("0.00")
+            controles["ed_cat_nombre"].clear()
+            controles["ed_cat_presup"].setText("0.00")
+            controles["spn_cat_dia"].setValue(0)
+        self._cargar_monedas_en_selectores()
+        self._refrescar_tablas_ambito("personal")
+        self._refrescar_tablas_ambito("negocio")
+        self.datos_modificados.emit()
+        return ruta_respaldo
+
+    def _confirmar_y_purgar_datos(self) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            QMessageBox.information(
+                self,
+                "FDC-SKEMA",
+                "Desbloquea la bóveda antes de purgar los datos.",
+            )
+            return
+        conservar = self.chk_conservar_monedas_purga.isChecked()
+        detalle_monedas = (
+            "Se conservará tu catálogo actual de monedas."
+            if conservar
+            else "Se restablecerán únicamente las 3 monedas base (USD, VES, USDT)."
+        )
+        respuesta = QMessageBox.question(
+            self,
+            "Confirmar purga de datos · FDC-SKEMA",
+            "Se eliminarán todas las cuentas, categorías, movimientos, contactos, "
+            "inventario, metas, deudas, patrimonio, eventos y notas.\n\n"
+            f"{detalle_monedas}\n"
+            "Tu configuración 2FA y clave API cifrada se conservarán.\n"
+            "Se creará automáticamente una copia previa en respaldos_purga/.\n\n"
+            "¿Deseas continuar?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if respuesta != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            ruta_respaldo = self.ejecutar_purga_datos(conservar_monedas=conservar)
+            texto_respaldo = f"\n\nRespaldo guardado en:\n{ruta_respaldo}" if ruta_respaldo else ""
+            QMessageBox.information(
+                self,
+                "FDC-SKEMA",
+                f"Datos purgados correctamente. La aplicación quedó lista para empezar desde cero.{texto_respaldo}",
+            )
+        except (OSError, ValueError, ErrorBovedaBloqueada) as error:
+            QMessageBox.warning(self, "FDC-SKEMA", f"No se pudo completar la purga: {error}")
 
     def _previsualizar_apariencia(self, *_args) -> None:
         if self._cargando_valores:

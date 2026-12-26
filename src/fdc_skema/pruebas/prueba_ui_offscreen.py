@@ -328,7 +328,7 @@ def main() -> None:
         pixmap_qr = dialogo_cfg.etiqueta_qr.pixmap()
         _asegurar(pixmap_qr is not None and not pixmap_qr.isNull(), "El QR TOTP en memoria es nulo.")
 
-        # Alta rápida de cuenta y categoría desde Configuración -> Personal
+        # Alta y edición rápida de cuenta y categoría desde Configuración -> Personal
         ctrl_per = dialogo_cfg._ctrl_personal
         ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR")
         ctrl_per["cmb_cta_moneda"].setCurrentText("EUR")
@@ -336,12 +336,72 @@ def main() -> None:
         dialogo_cfg._agregar_cuenta_rapida("personal")
         _asegurar(ctrl_per["tabla_cuentas"].rowCount() == 1, "No se agregó la cuenta rápida.")
 
+        ctrl_per["tabla_cuentas"].selectRow(0)
+        dialogo_cfg._cargar_cuenta_seleccionada_rapida("personal")
+        _asegurar(
+            ctrl_per["ed_cta_nombre"].text() == "Cuenta Principal EUR",
+            "No se cargó la cuenta seleccionada en el formulario.",
+        )
+        ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR Editada")
+        ctrl_per["ed_cta_saldo"].setText("2250.50")
+        dialogo_cfg._editar_cuenta_rapida("personal")
+        _asegurar(
+            ctrl_per["tabla_cuentas"].item(0, 1).text() == "Cuenta Principal EUR Editada"
+            and ctrl_per["tabla_cuentas"].item(0, 4).text() == "2250.50",
+            "No se editó correctamente la cuenta rápida en Configuración.",
+        )
+        ctrl_per["ed_cta_nombre"].setText("Cuenta Principal EUR")
+        ctrl_per["ed_cta_saldo"].setText("1500.00")
+        dialogo_cfg._editar_cuenta_rapida("personal")
+
         ctrl_per["ed_cat_nombre"].setText("Vivienda")
         ctrl_per["cmb_cat_flujo"].setCurrentText("gasto")
         ctrl_per["ed_cat_presup"].setText("600.00")
         ctrl_per["spn_cat_dia"].setValue(5)
         dialogo_cfg._agregar_categoria_rapida("personal")
         _asegurar(ctrl_per["tabla_cats"].rowCount() == 1, "No se agregó la categoría rápida.")
+
+        ctrl_per["tabla_cats"].selectRow(0)
+        dialogo_cfg._cargar_categoria_seleccionada_rapida("personal")
+        ctrl_per["ed_cat_nombre"].setText("Vivienda y Servicios")
+        ctrl_per["ed_cat_presup"].setText("750.00")
+        ctrl_per["spn_cat_dia"].setValue(10)
+        dialogo_cfg._editar_categoria_rapida("personal")
+        _asegurar(
+            ctrl_per["tabla_cats"].item(0, 1).text() == "Vivienda y Servicios"
+            and ctrl_per["tabla_cats"].item(0, 4).text() == "750.00"
+            and ctrl_per["tabla_cats"].item(0, 5).text() == "10",
+            "No se editó correctamente la categoría rápida en Configuración.",
+        )
+        ctrl_per["ed_cat_nombre"].setText("Vivienda")
+        ctrl_per["ed_cat_presup"].setText("600.00")
+        ctrl_per["spn_cat_dia"].setValue(5)
+        dialogo_cfg._editar_categoria_rapida("personal")
+
+        # Purga con respaldo desde DialogoConfiguracion sobre base auxiliar (conservando monedas libres)
+        dir_purga = base_tmp / "purga_ui"
+        dir_purga.mkdir(parents=True, exist_ok=True)
+        bd_purga = GestorBaseDatos(dir_purga / "purga.sqlite3", dir_purga / "purga.boveda")
+        bd_purga.inicializar_esquema()
+        sf_purga = ServicioFinanzas(bd_purga)
+        sf_purga.agregar_moneda("EUR", "Euro", "€", "1.00", es_principal=True)
+        sf_purga.agregar_cuenta("Demo UI", "banco", "personal", "EUR", "500.00")
+        sf_purga.agregar_categoria("Demo Cat", "gasto", "personal", "necesidad", "100.00")
+        dlg_purga = DialogoConfiguracion(ajustes, gestor_bd=bd_purga, gestor_temas=gestor_temas)
+        respaldo_ui = dlg_purga.ejecutar_purga_datos(conservar_monedas=True)
+        _asegurar(
+            respaldo_ui is not None and respaldo_ui.exists() and respaldo_ui.suffix == ".sqlite3",
+            "ejecutar_purga_datos() no generó el respaldo previo .sqlite3.",
+        )
+        estado_purga = bd_purga.resumen_estado_tablas()
+        _asegurar(
+            estado_purga["cuentas"] == 0 and estado_purga["categorias"] == 0,
+            "La purga desde Configuración dejó cuentas o categorías.",
+        )
+        _asegurar(
+            any(str(m["codigo"]) == "EUR" for m in sf_purga.listar_monedas()),
+            "conservar_monedas=True no preservó EUR.",
+        )
 
         # Clave API guardada únicamente en bóveda cifrada + autoinicio opcional
         _asegurar(ajustes.inicio_automatico is False, "inicio_automatico debe iniciar en False.")

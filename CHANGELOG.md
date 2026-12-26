@@ -21,6 +21,7 @@ Primera versión distribuible para **Linux (`x86_64`)**, desarrollada por **FDC 
 - **5 modos de apariencia viva:** `sistema` (lee `QApplication.palette()`, `kdeglobals` y Kvantum en vivo), `claro`, `oscuro`, `alto_contraste` y `personalizado`.
 - **Seguridad Modo Búnker:** `os.umask(0o077)`, `PR_SET_DUMPABLE = 0`, bóveda cifrada `Argon2id` (64 MiB) + `AES-256-GCM` con regla anti-WAL en RAM, 2FA TOTP (RFC 6238) con QR PNG en memoria (`segno`), compuerta de red apagada por defecto e IA aislada con 3 interruptores independientes.
 - **Autoinicio de sesión:** casilla en **Configuración → General** sincronizada con `$XDG_CONFIG_HOME/autostart/com.fdcautos.skema.desktop`.
+- **Edición directa y purga con respaldo en Configuración:** botones **Guardar cambios** para editar cuentas y categorías seleccionadas en **Personal** y **Negocio**, y opción **Purgar todos los datos y empezar de cero…** en **General** (crea respaldo automático previo en `respaldos_purga/`, conserva 2FA/API key cifrada y permite conservar opcionalmente el catálogo de monedas).
 
 ### Paquetes incluidos en este lanzamiento (`dist/`)
 - `fdc-skema_0.1.0_amd64.deb` — instalador nativo para Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.

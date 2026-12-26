@@ -666,6 +666,35 @@ def main() -> None:
         _bloque_agenda_y_cuaderno(sa, sf)
         _bloque_archivos_y_reportes(base_tmp, gestor_bd, sarch, sa, ids)
         _bloque_red_ia_e_ipc(base_tmp, gestor_bd, ajustes, sf, sa)
+        # Verificar purga segura con respaldo previo cifrado conservando 2FA TOTP
+        secreto_purga = generar_secreto_totp()
+        gestor_bd.activar_totp(secreto_purga)
+        ruta_respaldo_purga = gestor_bd.purgar_datos_operativos(
+            conservar_monedas=False,
+            crear_respaldo_previo=True,
+        )
+        _asegurar(
+            ruta_respaldo_purga is not None
+            and ruta_respaldo_purga.exists()
+            and ruta_respaldo_purga.suffix == ".boveda",
+            "purgar_datos_operativos() no creó el respaldo .boveda previo.",
+        )
+        estado_post = gestor_bd.resumen_estado_tablas()
+        for tabla_op in (
+            "cuentas",
+            "categorias",
+            "contactos",
+            "inventario",
+            "movimientos",
+            "metas_ahorro",
+            "deudas",
+            "elementos_patrimonio",
+            "eventos_agenda",
+            "notas_cuaderno",
+        ):
+            _asegurar(estado_post[tabla_op] == 0, f"La tabla {tabla_op} no quedó vacía tras purgar.")
+        _asegurar(estado_post["monedas"] == 3, "Debieron restablecerse las 3 monedas base.")
+        _asegurar(gestor_bd.totp_habilitado() is True, "La purga no conservó 2FA TOTP.")
         gestor_bd.bloquear_boveda()
         gestor_bd = None
         print("OK: compuerta Hito 4 completada al 100 % en /tmp.")

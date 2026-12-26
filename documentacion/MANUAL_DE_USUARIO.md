@@ -111,8 +111,9 @@ Incluye todas las vistas anteriores más **Contactos e Inventario** (`Ctrl+4`):
    - Icono en bandeja del sistema e **«Iniciar FDC-SKEMA automáticamente al iniciar sesión»**.
    - Atajos configurables: abrir agenda (`Ctrl+Alt+A`), traer encima (`Ctrl+Alt+S`), enviar al fondo (`Ctrl+Alt+F`) y replegar (`Esc`).
    - Rango horario del itinerario (`00:00`–`23:00`) y país/región (ISO-2) para festivos regionales.
-2. **Personal:** moneda base personal, gestión rápida de cuentas y categorías personales.
-3. **Negocio:** etiqueta visible (`Negocio` o `Empresa`), moneda operativa, impuesto predeterminado, umbral mínimo de inventario, mes de inicio de ejercicio y gestión rápida de cuentas/categorías.
+   - **Mantenimiento de datos (empezar desde cero):** permite purgar todos los registros operativos generando primero una copia de respaldo automática en `respaldos_purga/` (cifrada `.boveda` si hay bóveda activa o `.sqlite3` si no la hay), conservando siempre 2FA TOTP y la clave API cifrada. Incluye casilla opcional para conservar tu catálogo actual de monedas.
+2. **Personal:** moneda base personal, gestión rápida de cuentas y categorías personales (selecciona una fila para cargarla en el formulario y pulsa **Guardar cambios** para editarla, o usa **Agregar** / **Eliminar**).
+3. **Negocio:** etiqueta visible (`Negocio` o `Empresa`), moneda operativa, impuesto predeterminado, umbral mínimo de inventario, mes de inicio de ejercicio y gestión rápida de cuentas/categorías con edición directa (**Guardar cambios**).
 4. **Apariencia:** 5 modos vivos (`sistema`, `claro`, `oscuro`, `alto_contraste`, `personalizado`), interruptor de efecto cristal y nivel de opacidad, además de selectores de color `QColorDialog` para el tema personalizado.
 5. **Integración:**
    - Interruptor maestro **«Permitir conexión a Internet»** (apagado por defecto).
