@@ -23,7 +23,10 @@ from fdc_skema.nucleo.base_datos import (
     formatear_tasa_moneda,
     formatear_texto_moneda,
 )
-from fdc_skema.nucleo.catalogo_monedas import normalizar_recurrencia_categoria
+from fdc_skema.nucleo.catalogo_monedas import (
+    buscar_moneda_catalogo,
+    normalizar_recurrencia_categoria,
+)
 
 TIPOS_MOVIMIENTO_VALIDOS = ("ingreso", "gasto", "transferencia")
 ESTADOS_PAGO_VALIDOS = ("pagado", "pendiente")
@@ -593,21 +596,81 @@ class ServicioFinanzas:
                         saldo += monto
         return _cuantizar_moneda(saldo)
 
-    def obtener_saldos_cuentas(self, ambito: str | None = None) -> list[dict[str, object]]:
+    def _resolver_meta_moneda(
+        self,
+        codigo: str,
+        mapa_monedas: dict[str, dict[str, object]],
+    ) -> tuple[str, str]:
+        cod = str(codigo or "").strip().upper()
+        if cod in mapa_monedas:
+            return cod, str(mapa_monedas[cod].get("simbolo") or cod)
+        meta = buscar_moneda_catalogo(cod)
+        if meta is not None:
+            return cod, meta.simbolo
+        principal = self.obtener_moneda_principal()
+        return str(principal["codigo"]).strip().upper(), str(principal["simbolo"])
+
+    def obtener_saldos_cuentas(
+        self,
+        ambito: str | None = None,
+        codigo_moneda_base: str | None = None,
+        cache_tasas_usd: dict[str, object] | None = None,
+    ) -> list[dict[str, object]]:
         filas = self.listar_cuentas(solo_activas=False, ambito=ambito)
         mapa_monedas = self.obtener_mapa_monedas()
+        usar_base_personalizada = bool(codigo_moneda_base) or bool(cache_tasas_usd)
+        cod_base = ""
+        if usar_base_personalizada:
+            cod_base, _ = self._resolver_meta_moneda(
+                codigo_moneda_base or str(self.obtener_moneda_principal()["codigo"]),
+                mapa_monedas,
+            )
         salida: list[dict[str, object]] = []
         for fila in filas:
             id_cuenta = int(fila["id"])
             codigo_moneda = str(fila["codigo_moneda"]).strip().upper()
             saldo = self.calcular_saldo_cuenta(id_cuenta)
+            saldo_ini = convertir_a_decimal(fila["saldo_inicial"])
             datos_moneda = mapa_monedas.get(codigo_moneda, {})
             simbolo = str(datos_moneda.get("simbolo") or codigo_moneda)
-            saldo_principal = self.convertir_a_moneda_principal(
-                saldo,
-                codigo_moneda,
-                mapa_monedas=mapa_monedas,
-            )
+            if usar_base_personalizada:
+                try:
+                    saldo_principal = self.convertir_entre_monedas(
+                        saldo,
+                        codigo_moneda,
+                        cod_base,
+                        cache_tasas_usd=cache_tasas_usd,
+                        decimales=2,
+                    )
+                    saldo_ini_principal = self.convertir_entre_monedas(
+                        saldo_ini,
+                        codigo_moneda,
+                        cod_base,
+                        cache_tasas_usd=cache_tasas_usd,
+                        decimales=2,
+                    )
+                except ValueError:
+                    saldo_principal = self.convertir_a_moneda_principal(
+                        saldo,
+                        codigo_moneda,
+                        mapa_monedas=mapa_monedas,
+                    )
+                    saldo_ini_principal = self.convertir_a_moneda_principal(
+                        saldo_ini,
+                        codigo_moneda,
+                        mapa_monedas=mapa_monedas,
+                    )
+            else:
+                saldo_principal = self.convertir_a_moneda_principal(
+                    saldo,
+                    codigo_moneda,
+                    mapa_monedas=mapa_monedas,
+                )
+                saldo_ini_principal = self.convertir_a_moneda_principal(
+                    saldo_ini,
+                    codigo_moneda,
+                    mapa_monedas=mapa_monedas,
+                )
             salida.append(
                 {
                     "id": id_cuenta,
@@ -616,7 +679,8 @@ class ServicioFinanzas:
                     "ambito": str(fila["ambito"]),
                     "codigo_moneda": codigo_moneda,
                     "simbolo_moneda": simbolo,
-                    "saldo_inicial": convertir_a_decimal(fila["saldo_inicial"]),
+                    "saldo_inicial": saldo_ini,
+                    "saldo_inicial_en_principal": saldo_ini_principal,
                     "saldo_actual": saldo,
                     "saldo_en_principal": saldo_principal,
                     "activa": bool(fila["activa"]),
@@ -2415,18 +2479,22 @@ class ServicioFinanzas:
         anio: int,
         mes: int,
         ambito: str | None,
+        codigo_moneda_base: str | None = None,
+        cache_tasas_usd: dict[str, object] | None = None,
     ) -> dict[str, object]:
         resumen = self.resumen_mes(anio, mes, ambito)
         totales = resumen["total_principal"]
         categorias = self.listar_categorias(ambito=ambito)
         inventario_bajo = self.listar_inventario(solo_bajo_minimo=True, ambito=ambito)
 
+        cod_principal = str(resumen["moneda_principal"]).strip().upper()
+        sim_principal = str(resumen["simbolo_principal"])
         ejecucion: list[dict[str, object]] = []
         mapa_monedas = self.obtener_mapa_monedas()
         for categoria in categorias:
             moneda_cat = (
                 str(categoria["codigo_moneda"] or "").strip().upper()
-                or str(resumen["moneda_principal"])
+                or cod_principal
             )
             presup_origen = convertir_a_decimal(categoria["presupuesto_mensual"])
             presup = self.convertir_a_moneda_principal(
@@ -2463,16 +2531,109 @@ class ServicioFinanzas:
         salud = self.obtener_distribucion_50_30_20(anio, mes, ambito or "personal")
         impuestos = self.calcular_balance_impuestos(anio, mes, ambito)
 
+        ingresos_out = totales["ingresos"]
+        gastos_out = totales["gastos"]
+        ahorro_out = totales["balance"]
+        liquidez_out = consolidado["liquidez_cuentas"]
+        patrimonio_out = consolidado["patrimonio_neto"]
+        cobrar_out = resumen["pendientes_cobrar"]
+        pagar_out = resumen["pendientes_pagar"]
+        moneda_out = cod_principal
+        simbolo_out = sim_principal
+
+        if codigo_moneda_base or cache_tasas_usd:
+            cod_obj, sim_obj = self._resolver_meta_moneda(
+                codigo_moneda_base or cod_principal,
+                mapa_monedas,
+            )
+            if cod_obj != cod_principal or cache_tasas_usd:
+                def _conv(valor: Decimal, origen: str = cod_principal) -> Decimal:
+                    try:
+                        return self.convertir_entre_monedas(
+                            valor,
+                            origen,
+                            cod_obj,
+                            cache_tasas_usd=cache_tasas_usd,
+                            decimales=2,
+                        )
+                    except ValueError:
+                        return _cuantizar_moneda(valor)
+
+                saldos_base = self.obtener_saldos_cuentas(
+                    ambito,
+                    codigo_moneda_base=cod_obj,
+                    cache_tasas_usd=cache_tasas_usd,
+                )
+                liq_exacta = _cuantizar_moneda(
+                    sum(
+                        (
+                            convertir_a_decimal(s["saldo_en_principal"])
+                            for s in saldos_base
+                            if bool(s.get("activa", True))
+                        ),
+                        CERO_MONEDA,
+                    )
+                )
+                ingresos_out = _conv(ingresos_out)
+                gastos_out = _conv(gastos_out)
+                ahorro_out = _cuantizar_moneda(ingresos_out - gastos_out)
+                resto_patrimonio = _conv(_cuantizar_moneda(patrimonio_out - liquidez_out))
+                liquidez_out = liq_exacta
+                patrimonio_out = _cuantizar_moneda(liq_exacta + resto_patrimonio)
+                cobrar_out = _conv(cobrar_out)
+                pagar_out = _conv(pagar_out)
+
+                for fila_ej in ejecucion:
+                    presup_c = _conv(
+                        convertir_a_decimal(fila_ej["presupuesto_origen"]),
+                        str(fila_ej["codigo_moneda"]),
+                    )
+                    gastado_c = _conv(convertir_a_decimal(fila_ej["gastado"]))
+                    fila_ej["presupuesto"] = presup_c
+                    fila_ej["gastado"] = gastado_c
+                    fila_ej["porcentaje"] = (
+                        CERO_MONEDA
+                        if presup_c <= CERO_MONEDA
+                        else _cuantizar_moneda(gastado_c * CIEN_DECIMAL / presup_c)
+                    )
+
+                for punto in serie_6:
+                    p_ing = _conv(convertir_a_decimal(punto["ingresos"]))
+                    p_gas = _conv(convertir_a_decimal(punto["gastos"]))
+                    punto["ingresos"] = p_ing
+                    punto["gastos"] = p_gas
+                    punto["balance"] = _cuantizar_moneda(p_ing - p_gas)
+
+                salud_montos = salud.get("montos", {})
+                if isinstance(salud_montos, dict):
+                    salud["montos"] = {
+                        k: _conv(convertir_a_decimal(v)) for k, v in salud_montos.items()
+                    }
+                salud["ingresos"] = ingresos_out
+                salud["gasto_total"] = _conv(convertir_a_decimal(salud["gasto_total"]))
+                salud["ahorro_neto"] = _cuantizar_moneda(
+                    ingresos_out - convertir_a_decimal(salud["gasto_total"])
+                )
+
+                imp_cob = _conv(convertir_a_decimal(impuestos["impuesto_cobrado"]))
+                imp_pag = _conv(convertir_a_decimal(impuestos["impuesto_pagado"]))
+                impuestos["impuesto_cobrado"] = imp_cob
+                impuestos["impuesto_pagado"] = imp_pag
+                impuestos["saldo_impuesto"] = _cuantizar_moneda(imp_cob - imp_pag)
+
+                moneda_out = cod_obj
+                simbolo_out = sim_obj
+
         return {
-            "moneda_principal": str(resumen["moneda_principal"]),
-            "simbolo_principal": str(resumen["simbolo_principal"]),
-            "ingresos": totales["ingresos"],
-            "gastos": totales["gastos"],
-            "ahorro_neto": totales["balance"],
-            "liquidez_cuentas": consolidado["liquidez_cuentas"],
-            "patrimonio_neto": consolidado["patrimonio_neto"],
-            "pendientes_cobrar": resumen["pendientes_cobrar"],
-            "pendientes_pagar": resumen["pendientes_pagar"],
+            "moneda_principal": moneda_out,
+            "simbolo_principal": simbolo_out,
+            "ingresos": ingresos_out,
+            "gastos": gastos_out,
+            "ahorro_neto": ahorro_out,
+            "liquidez_cuentas": liquidez_out,
+            "patrimonio_neto": patrimonio_out,
+            "pendientes_cobrar": cobrar_out,
+            "pendientes_pagar": pagar_out,
             "cantidad_pendientes": int(resumen["pendientes"]),
             "ejecucion_presupuestaria": ejecucion,
             "inventario_bajo_minimo": [dict(f) for f in inventario_bajo],

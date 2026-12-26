@@ -76,6 +76,7 @@ VALORES_INICIALES: dict[str, Any] = {
     "url_tasas_cripto": "",
     "frecuencia_tasas": "manual",
     "monedas_visor_superior": ["VES", "USD", "USDT"],
+    "moneda_base_visor": "",
     "cache_tasas_mundiales": {},
     "fecha_actualizacion_tasas": "",
     "decimales_monto": 2,
@@ -516,6 +517,20 @@ class GestorAjustes:
     @moneda_negocio.setter
     def moneda_negocio(self, codigo: str) -> None:
         self.guardar_valor("moneda_negocio", str(codigo).strip().upper())
+
+    def obtener_moneda_base_ambito(self, ambito: str | None = None) -> str:
+        if str(ambito or "").strip().lower() == "negocio":
+            return self.moneda_negocio
+        return self.moneda_personal
+
+    @property
+    def moneda_base_visor(self) -> str:
+        texto = str(self._datos.get("moneda_base_visor", "")).strip().upper()
+        return texto or self.moneda_personal
+
+    @moneda_base_visor.setter
+    def moneda_base_visor(self, codigo: str) -> None:
+        self.guardar_valor("moneda_base_visor", str(codigo or "").strip().upper())
 
     @property
     def impuesto_predeterminado(self) -> str:

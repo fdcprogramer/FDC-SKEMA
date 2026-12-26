@@ -1,5 +1,29 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.3] — 2026-12-26
+
+Corrección de la cotización en moneda base, nuevo diseño compacto de **Resumen Financiero** y visibilidad inmediata del panel lateral **Asuntos** sin maximizar la ventana (`Linux x86_64`, preservando íntegramente los datos de usuarios existentes).
+
+### Correcciones y mejoras
+- **Cotización correcta en la moneda base del usuario (`BarraVisorTasas` y conversor):** si el usuario elige `VES` (`Bs.`) como moneda base y selecciona `USD`, `EUR` y `USDT` en el visor superior, cada ficha muestra cuánto vale **1 unidad** de esa divisa en su moneda base (`USD Bs. 948,97 | EUR Bs. 1.016,31 | USDT Bs. 948,29`).
+- **Selector `Moneda base de referencia` y consolidación del tablero por ámbito:** en **Configuración → Integración** ahora puedes elegir explícitamente la moneda base del visor (por defecto hereda `moneda_personal`), y `Resumen Financiero` consolida métricas, saldos y presupuestos en la moneda base del ámbito activo (`Personal` o `Negocio`).
+- **Reorganización visual de `Resumen Financiero` (`VistaTablero` + `GraficosFinancieros`):**
+  - Izquierda superior: **`Ejecución del presupuesto mensual por categoría`** (con `QScrollArea`, siempre visible sin bajar).
+  - Centro superior: **`Gastos vs. Presupuesto`**.
+  - Derecha superior (arriba): **`Liquidez por cuenta`** en formato compacto de **doble barra lateral** (`Actual` vs. `Inicial` + porcentaje y total).
+  - Derecha superior (abajo, justo debajo de `Liquidez por cuenta`): **`Ingresos vs. Gastos (6 meses)`**.
+  - Franja inferior: **`Saldos reales por cuenta`** | **`Alertas y próximos vencimientos`**.
+- **Panel `Asuntos · DD/MM` visible sin maximizar:** tamaño inicial adaptable al monitor disponible, tipografía compacta en el calendario navegador, anchos mínimos equilibrados (`panel_horario ≥ 190 px`, `divisor_derecho ≥ 435 px`) y claves de divisor actualizadas (`v2`).
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.3_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.3-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.3-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.3-py3-none-any.whl` y `fdc_skema-0.1.3.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.2] — 2026-12-26
 
 Ajustes de usabilidad visual, carga de imágenes de perfil/logo y separación de fuentes Fiat/Cripto para **Linux (`x86_64`)**, preservando íntegramente los datos y ajustes de usuarios existentes.

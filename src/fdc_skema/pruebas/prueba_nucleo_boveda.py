@@ -927,6 +927,27 @@ def _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp: Path) -> None:
         sf_leg.calcular_saldo_cuenta(id_cta) == Decimal("1574.50"),
         f"Saldo tras importación CSV inesperado: {sf_leg.calcular_saldo_cuenta(id_cta)}",
     )
+    # Verificar consolidación del tablero y saldos en una moneda base distinta (ej. VES)
+    res_ves = sf_leg.obtener_resumen_tablero(
+        date.today().year,
+        date.today().month,
+        "personal",
+        codigo_moneda_base="VES",
+        cache_tasas_usd={"USD": "1.00", "VES": "50.00"},
+    )
+    saldos_ves = sf_leg.obtener_saldos_cuentas(
+        "personal",
+        codigo_moneda_base="VES",
+        cache_tasas_usd={"USD": "1.00", "VES": "50.00"},
+    )
+    _asegurar(
+        res_ves["moneda_principal"] == "VES"
+        and res_ves["simbolo_principal"] == "Bs."
+        and res_ves["liquidez_cuentas"] == Decimal("78725.00")
+        and saldos_ves[0]["saldo_en_principal"] == Decimal("78725.00")
+        and "saldo_inicial_en_principal" in saldos_ves[0],
+        f"Conversión del tablero/saldos a VES inesperada: {res_ves['liquidez_cuentas']} / {saldos_ves[0]}",
+    )
     ruta_exp_csv = dir_leg / "estado_cuenta.csv"
     filas_exp = sarch_leg.exportar_estado_cuenta_csv(ruta_exp_csv, id_cta)
     _asegurar(

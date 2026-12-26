@@ -865,6 +865,7 @@ class DialogoConfiguracion(QDialog):
         fila_tasas.addWidget(self.boton_actualizar_tasas)
         fila_tasas.addWidget(self.boton_abrir_conversor_cfg)
 
+        self.cmb_moneda_base_visor = QComboBox()
         fila_visor_cfg = QHBoxLayout()
         self.cmb_visor_cfg_1 = QComboBox()
         self.cmb_visor_cfg_2 = QComboBox()
@@ -884,6 +885,7 @@ class DialogoConfiguracion(QDialog):
         form_red.addRow("", self.lbl_descripcion_portal_cripto)
         form_red.addRow("URL criptomonedas (JSON):", self.ed_url_tasas_cripto)
         form_red.addRow("Frecuencia:", fila_tasas)
+        form_red.addRow("Moneda base de referencia:", self.cmb_moneda_base_visor)
         form_red.addRow("3 monedas del visor:", fila_visor_cfg)
         form_red.addRow("Lectura actual:", self.lbl_lectura_tasas_vivo)
         lay.addWidget(grupo_red)
@@ -1063,6 +1065,16 @@ class DialogoConfiguracion(QDialog):
             if cod not in vistos:
                 entradas_visor.append((f"{cod} (personalizada)", cod))
         visor_actual = self.gestor_ajustes.monedas_visor_superior
+        base_visor = self.gestor_ajustes.moneda_base_visor
+        self.cmb_moneda_base_visor.blockSignals(True)
+        self.cmb_moneda_base_visor.clear()
+        for etiqueta, cod in entradas_visor:
+            self.cmb_moneda_base_visor.addItem(etiqueta, cod)
+        idx_base = self.cmb_moneda_base_visor.findData(base_visor)
+        if idx_base >= 0:
+            self.cmb_moneda_base_visor.setCurrentIndex(idx_base)
+        self.cmb_moneda_base_visor.blockSignals(False)
+
         for combo, seleccionado in zip(
             (self.cmb_visor_cfg_1, self.cmb_visor_cfg_2, self.cmb_visor_cfg_3),
             visor_actual,
@@ -1323,26 +1335,36 @@ class DialogoConfiguracion(QDialog):
             return
         servicio = ServicioFinanzas(self.gestor_bd)
         mapa_bd = servicio.obtener_mapa_monedas()
-        principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
+        moneda_base = self.gestor_ajustes.moneda_base_visor or str(
+            servicio.obtener_moneda_principal()["codigo"]
+        ).upper()
+        meta_base = buscar_moneda_catalogo(moneda_base)
+        simbolo_base = (
+            str(mapa_bd[moneda_base]["simbolo"])
+            if moneda_base in mapa_bd
+            else (meta_base.simbolo if meta_base is not None else moneda_base)
+        )
         cache = self.gestor_ajustes.cache_tasas_mundiales
         dec = max(2, self.gestor_ajustes.decimales_monto)
         partes: list[str] = []
         for codigo in self.gestor_ajustes.monedas_visor_superior:
-            meta = buscar_moneda_catalogo(codigo)
-            simbolo = (
-                str(mapa_bd[codigo]["simbolo"])
-                if codigo in mapa_bd
-                else (meta.simbolo if meta is not None else codigo)
-            )
+            dec_chip = dec
             try:
                 tasa = servicio.convertir_entre_monedas(
-                    Decimal("1"), principal, codigo, cache_tasas_usd=cache, decimales=dec
+                    Decimal("1"), codigo, moneda_base, cache_tasas_usd=cache, decimales=dec
                 )
-                partes.append(f"{codigo}: {simbolo} {formatear_monto_contable(tasa, dec)}")
+                if codigo != moneda_base and tasa == Decimal("0"):
+                    dec_chip = max(4, dec)
+                    tasa = servicio.convertir_entre_monedas(
+                        Decimal("1"), codigo, moneda_base, cache_tasas_usd=cache, decimales=dec_chip
+                    )
+                partes.append(f"{codigo}: {simbolo_base} {formatear_monto_contable(tasa, dec_chip)}")
             except ValueError:
                 partes.append(f"{codigo}: —")
         fecha = self.gestor_ajustes.fecha_actualizacion_tasas or "sin sincronizar"
-        self.lbl_lectura_tasas_vivo.setText(f"Base 1 {principal} → " + " · ".join(partes) + f"  ({fecha})")
+        self.lbl_lectura_tasas_vivo.setText(
+            f"Cotización en {moneda_base} ({simbolo_base}) → " + " · ".join(partes) + f"  ({fecha})"
+        )
 
     def _abrir_catalogo_mundial(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
@@ -1825,7 +1847,27 @@ class DialogoConfiguracion(QDialog):
         fin = max(inicio, self.hora_fin.value())
         moneda_personal = self.moneda_personal.currentText().strip().upper() or self.gestor_ajustes.moneda_personal
         moneda_negocio = self.moneda_negocio.currentText().strip().upper() or self.gestor_ajustes.moneda_negocio
+        moneda_base_visor = str(self.cmb_moneda_base_visor.currentData() or moneda_personal).strip().upper()
         tema_elegido = str(self.cmb_tema.currentData() or "sistema")
+
+        if self._bd_disponible() and self.gestor_bd is not None:
+            servicio_mon = ServicioFinanzas(self.gestor_bd)
+            mapa_actual = servicio_mon.obtener_mapa_monedas()
+            for cod_m in (moneda_personal, moneda_negocio, moneda_base_visor):
+                if cod_m and cod_m not in mapa_actual:
+                    meta_m = buscar_moneda_catalogo(cod_m)
+                    if meta_m is not None:
+                        try:
+                            servicio_mon.agregar_moneda(
+                                meta_m.codigo,
+                                meta_m.nombre,
+                                meta_m.simbolo,
+                                "1.00",
+                                es_principal=False,
+                            )
+                            mapa_actual[cod_m] = {"codigo": meta_m.codigo}
+                        except ValueError:
+                            pass
 
         self.gestor_ajustes.guardar_bloque(
             {
@@ -1863,6 +1905,7 @@ class DialogoConfiguracion(QDialog):
                 "permiso_internet": self.chk_internet.isChecked(),
                 "portal_tasas": str(self.cmb_portal_tasas.currentData() or "global_cripto"),
                 "portal_tasas_cripto": str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global"),
+                "moneda_base_visor": moneda_base_visor,
                 "monedas_visor_superior": [
                     str(self.cmb_visor_cfg_1.currentData() or "VES"),
                     str(self.cmb_visor_cfg_2.currentData() or "USD"),

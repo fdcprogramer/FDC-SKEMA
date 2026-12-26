@@ -93,20 +93,47 @@ class VistaTablero(QWidget):
         self.divisor_vertical = crear_divisor_vista(
             Qt.Orientation.Vertical,
             self.gestor_ajustes,
-            "tablero_divisor_vertical",
-            [230, 220, 140],
+            "tablero_divisor_vertical_v2",
+            [300, 230],
         )
 
-        # Panel 1: Gráficos vectoriales nativos
-        self.graficos = GraficosFinancieros()
-        self.divisor_vertical.addWidget(self.graficos)
+        # Franja 1 (superior): Ejecución presupuestaria (izq) + Gráficos compactos (der)
+        self.divisor_superior = crear_divisor_vista(
+            Qt.Orientation.Horizontal,
+            self.gestor_ajustes,
+            "tablero_divisor_superior_v2",
+            [330, 630],
+        )
+        panel_presup = QFrame()
+        panel_presup.setFrameShape(QFrame.Shape.StyledPanel)
+        lay_presup = QVBoxLayout(panel_presup)
+        lay_presup.setContentsMargins(8, 8, 8, 8)
+        lay_presup.setSpacing(6)
+        titulo_presup = QLabel("Ejecución del presupuesto mensual por categoría")
+        titulo_presup.setStyleSheet("font-weight: 600;")
+        titulo_presup.setWordWrap(True)
+        lay_presup.addWidget(titulo_presup)
+        zona_barras = QScrollArea()
+        zona_barras.setWidgetResizable(True)
+        zona_barras.setFrameShape(QFrame.Shape.NoFrame)
+        self.contenedor_barras = QWidget()
+        self.diseno_barras = QVBoxLayout(self.contenedor_barras)
+        self.diseno_barras.setContentsMargins(0, 0, 0, 0)
+        self.diseno_barras.setSpacing(6)
+        zona_barras.setWidget(self.contenedor_barras)
+        lay_presup.addWidget(zona_barras, 1)
 
-        # Panel 2: Saldos y alertas divididos horizontalmente
+        self.graficos = GraficosFinancieros()
+        self.divisor_superior.addWidget(panel_presup)
+        self.divisor_superior.addWidget(self.graficos)
+        self.divisor_vertical.addWidget(self.divisor_superior)
+
+        # Franja 2 (inferior): Saldos reales y alertas divididos horizontalmente
         self.divisor_centro = crear_divisor_vista(
             Qt.Orientation.Horizontal,
             self.gestor_ajustes,
             "tablero_divisor_centro",
-            [460, 300],
+            [470, 470],
         )
         panel_saldos = QWidget()
         lay_saldos = QVBoxLayout(panel_saldos)
@@ -134,29 +161,33 @@ class VistaTablero(QWidget):
         self.divisor_centro.addWidget(panel_alertas)
         self.divisor_vertical.addWidget(self.divisor_centro)
 
-        # Panel 3: Ejecución presupuestaria (sin límite rígido)
-        panel_presup = QWidget()
-        lay_presup = QVBoxLayout(panel_presup)
-        lay_presup.setContentsMargins(0, 0, 0, 0)
-        lay_presup.addWidget(QLabel("Ejecución del presupuesto mensual por categoría"))
-        zona_barras = QScrollArea()
-        zona_barras.setWidgetResizable(True)
-        zona_barras.setFrameShape(QFrame.Shape.NoFrame)
-        self.contenedor_barras = QWidget()
-        self.diseno_barras = QVBoxLayout(self.contenedor_barras)
-        self.diseno_barras.setContentsMargins(0, 0, 0, 0)
-        self.diseno_barras.setSpacing(4)
-        zona_barras.setWidget(self.contenedor_barras)
-        lay_presup.addWidget(zona_barras, 1)
-        self.divisor_vertical.addWidget(panel_presup)
-
         diseno.addWidget(self.divisor_vertical, 1)
 
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = ambito
         hoy = date.today()
-        resumen = self.servicio_finanzas.obtener_resumen_tablero(hoy.year, hoy.month, ambito)
-        saldos = self.servicio_finanzas.obtener_saldos_cuentas(ambito)
+        moneda_base = (
+            self.gestor_ajustes.obtener_moneda_base_ambito(ambito)
+            if self.gestor_ajustes is not None
+            else None
+        )
+        cache_tasas = (
+            self.gestor_ajustes.cache_tasas_mundiales
+            if self.gestor_ajustes is not None
+            else None
+        )
+        resumen = self.servicio_finanzas.obtener_resumen_tablero(
+            hoy.year,
+            hoy.month,
+            ambito,
+            codigo_moneda_base=moneda_base,
+            cache_tasas_usd=cache_tasas,
+        )
+        saldos = self.servicio_finanzas.obtener_saldos_cuentas(
+            ambito,
+            codigo_moneda_base=moneda_base,
+            cache_tasas_usd=cache_tasas,
+        )
         mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
         simbolo = str(resumen.get("simbolo_principal") or "")
         moneda = str(resumen.get("moneda_principal") or "")
@@ -204,14 +235,17 @@ class VistaTablero(QWidget):
             elemento = self.diseno_barras.takeAt(0)
             if elemento.widget():
                 elemento.widget().deleteLater()
+        total_barras = 0
         for ejecucion in resumen["ejecucion_presupuestaria"]:
             presupuesto = convertir_a_decimal(ejecucion["presupuesto"])
             if presupuesto <= Decimal("0.00"):
                 continue
             porcentaje = convertir_a_decimal(ejecucion["porcentaje"])
-            fila_barra = QHBoxLayout()
+            fila_barra = QVBoxLayout()
+            fila_barra.setContentsMargins(0, 0, 0, 2)
+            fila_barra.setSpacing(2)
             rotulo = QLabel(str(ejecucion["categoria"]))
-            rotulo.setMinimumWidth(140)
+            rotulo.setWordWrap(True)
             barra = QProgressBar()
             barra.setRange(0, 100)
             barra.setValue(min(100, int(porcentaje)))
@@ -220,10 +254,15 @@ class VistaTablero(QWidget):
                 f"{formatear_dinero(presupuesto, simbolo)} (%p%)"
             )
             fila_barra.addWidget(rotulo)
-            fila_barra.addWidget(barra, 1)
+            fila_barra.addWidget(barra)
             contenedor = QWidget()
             contenedor.setLayout(fila_barra)
             self.diseno_barras.addWidget(contenedor)
+            total_barras += 1
+        if total_barras == 0:
+            vacio = QLabel("Sin presupuestos asignados en este ámbito.")
+            vacio.setWordWrap(True)
+            self.diseno_barras.addWidget(vacio)
         self.diseno_barras.addStretch(1)
 
         self.lista_alertas.clear()

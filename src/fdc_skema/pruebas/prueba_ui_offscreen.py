@@ -924,6 +924,15 @@ def main() -> None:
             ventana.divisor_derecho.orientation() == Qt.Orientation.Vertical,
             "divisor_derecho no es vertical.",
         )
+        _asegurar(
+            not ventana.isMaximized() and ventana.panel_horario.width() >= 185,
+            f"panel_horario salió recortado sin maximizar: width={ventana.panel_horario.width()}",
+        )
+        _asegurar(
+            ventana.vista_tablero.divisor_vertical.count() == 2
+            and ventana.vista_tablero.divisor_superior.count() == 2,
+            "VistaTablero debe tener 2 franjas verticales con presupuesto + gráficos lado a lado.",
+        )
         for componente in (ventana.calendario_navegador, ventana.panel_horario, ventana.lienzo):
             _asegurar(
                 componente.maximumHeight() == 16777215,
@@ -1253,22 +1262,31 @@ def main() -> None:
 
         ajustes.cache_tasas_mundiales = {
             "USD": "1.00",
+            "VES": "50.00",
+            "USDT": "1.00",
+            "EUR": "0.80",
+            "JPY": "155.00",
+        }
+        ajustes.moneda_personal = "VES"
+        ajustes.moneda_base_visor = "VES"
+        ajustes.monedas_visor_superior = ["USD", "EUR", "USDT"]
+        barra_visor = BarraVisorTasas(servicio_finanzas, ajustes, gestor_temas=gestor_temas)
+        textos_visor = [chip.text() for chip in barra_visor.etiquetas_monedas]
+        _asegurar(
+            len(textos_visor) == 3
+            and "USD" in textos_visor[0] and "50,00" in textos_visor[0]
+            and "EUR" in textos_visor[1] and "62,50" in textos_visor[1]
+            and "USDT" in textos_visor[2] and "50,00" in textos_visor[2],
+            f"BarraVisorTasas no mostró 1 divisa -> moneda base (VES): {textos_visor}",
+        )
+        _asegurar(not barra_visor.grab().isNull(), "El renderizado de BarraVisorTasas es nulo.")
+        ajustes.cache_tasas_mundiales = {
+            "USD": "1.00",
             "VES": "52.50",
             "USDT": "1.00",
             "EUR": "0.90",
             "JPY": "155.00",
         }
-        ajustes.monedas_visor_superior = ["VES", "USD", "USDT"]
-        barra_visor = BarraVisorTasas(servicio_finanzas, ajustes, gestor_temas=gestor_temas)
-        textos_visor = [chip.text() for chip in barra_visor.etiquetas_monedas]
-        _asegurar(
-            len(textos_visor) == 3
-            and "VES" in textos_visor[0]
-            and "USD" in textos_visor[1]
-            and "USDT" in textos_visor[2],
-            f"BarraVisorTasas no mostró las 3 monedas configuradas: {textos_visor}",
-        )
-        _asegurar(not barra_visor.grab().isNull(), "El renderizado de BarraVisorTasas es nulo.")
 
         dialogo_tasas = DialogoTasasConversorMundial(servicio_finanzas, ajustes, gestor_temas=gestor_temas)
         _verificar_splitters_no_colapsables(dialogo_tasas, "DialogoTasasConversorMundial")

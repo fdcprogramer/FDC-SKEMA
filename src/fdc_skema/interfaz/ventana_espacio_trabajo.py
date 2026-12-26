@@ -9,6 +9,8 @@ from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QColor,
+    QFont,
+    QGuiApplication,
     QHideEvent,
     QKeyEvent,
     QKeySequence,
@@ -151,7 +153,15 @@ class VentanaEspacioTrabajo(QWidget):
         self.setObjectName("ventanaEspacioTrabajo")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setWindowTitle("FDC-SKEMA · Espacio de trabajo")
-        self.resize(1280, 780)
+        pantalla = QGuiApplication.primaryScreen()
+        if pantalla is not None:
+            area_disp = pantalla.availableGeometry()
+            if area_disp.width() >= 1320 and area_disp.height() >= 760:
+                self.resize(min(1500, area_disp.width() - 40), min(850, area_disp.height() - 44))
+            else:
+                self.resize(1360, 780)
+        else:
+            self.resize(1360, 780)
 
         raiz = QVBoxLayout(self)
         raiz.setContentsMargins(6, 6, 6, 6)
@@ -268,10 +278,12 @@ class VentanaEspacioTrabajo(QWidget):
         self.calendario_navegador.setVerticalHeaderFormat(
             QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
         )
+        self.calendario_navegador.setMinimumWidth(235)
         self.panel_horario = QScrollArea()
         self.panel_horario.setWidgetResizable(True)
         self.panel_horario.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.panel_horario.setFrameShape(QFrame.Shape.StyledPanel)
+        self.panel_horario.setMinimumWidth(190)
         self.panel_horario.viewport().setAutoFillBackground(False)
         self.contenedor_horario = QWidget()
         self.diseno_horario = QVBoxLayout(self.contenedor_horario)
@@ -282,16 +294,25 @@ class VentanaEspacioTrabajo(QWidget):
         self.divisor_calendario_dia.addWidget(self.calendario_navegador)
         self.divisor_calendario_dia.addWidget(self.panel_horario)
         self._restaurar_divisor(
-            self.divisor_calendario_dia, "espacio_divisor_calendario_dia", [250, 210]
+            self.divisor_calendario_dia,
+            "espacio_divisor_calendario_dia_v2",
+            [255, 225],
+            minimos=[235, 185],
         )
 
         self.lienzo = LienzoCuaderno(gestor_ajustes=self.gestor_ajustes)
         self.divisor_derecho.addWidget(self.divisor_calendario_dia)
         self.divisor_derecho.addWidget(self.lienzo)
-        self._restaurar_divisor(self.divisor_derecho, "espacio_divisor_derecho", [310, 420])
+        self.divisor_derecho.setMinimumWidth(435)
+        self._restaurar_divisor(self.divisor_derecho, "espacio_divisor_derecho", [310, 440])
 
         self.divisor_principal.addWidget(self.divisor_derecho)
-        self._restaurar_divisor(self.divisor_principal, "espacio_divisor_principal", [890, 380])
+        self._restaurar_divisor(
+            self.divisor_principal,
+            "espacio_divisor_principal_v2",
+            [980, 495],
+            minimos=[620, 435],
+        )
 
         # Conexiones
         self.boton_ambito_personal.clicked.connect(lambda: self.cambiar_a_ambito("personal"))
@@ -406,6 +427,9 @@ class VentanaEspacioTrabajo(QWidget):
             if vista_interna is not None:
                 vista_interna.setPalette(qpal)
                 vista_interna.viewport().setPalette(qpal)
+                fuente_cal = QFont(vista_interna.font())
+                fuente_cal.setPointSize(9)
+                vista_interna.setFont(fuente_cal)
                 vista_interna.update()
         else:
             color_atenuado = QColor("#94A3B8")
@@ -451,9 +475,17 @@ class VentanaEspacioTrabajo(QWidget):
         divisor: QSplitter,
         clave: str,
         por_defecto: list[int],
+        minimos: list[int] | None = None,
     ) -> None:
         if self.gestor_ajustes is not None:
             tamanos = self.gestor_ajustes.obtener_tamanos_divisor(clave)
+            if (
+                tamanos
+                and minimos
+                and len(tamanos) == len(minimos)
+                and any(t < m for t, m in zip(tamanos, minimos))
+            ):
+                tamanos = None
             divisor.setSizes(tamanos if tamanos else por_defecto)
             divisor.splitterMoved.connect(
                 lambda _pos, _idx, c=clave, d=divisor: self.gestor_ajustes.guardar_tamanos_divisor(

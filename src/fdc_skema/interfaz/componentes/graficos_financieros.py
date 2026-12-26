@@ -24,7 +24,7 @@ def _entero_proporcional(valor: Decimal, maximo: Decimal, escala: int) -> int:
 
 
 class GraficosFinancieros(QWidget):
-    """Dibuja 3 gráficos vectoriales: barras 6 meses, presupuesto y anillo de liquidez."""
+    """Dibuja 3 gráficos vectoriales: presupuesto, liquidez (doble barra lateral) y flujo 6m."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -33,9 +33,10 @@ class GraficosFinancieros(QWidget):
         self._etiquetas_meses: list[str] = ["M1", "M2", "M3", "M4", "M5", "M6"]
         self._categorias: list[tuple[str, Decimal, Decimal]] = []
         self._liquidez_items: list[tuple[str, Decimal]] = []
+        self._liquidez_cuentas_detalle: list[tuple[str, Decimal, Decimal]] = []
         self._liquidez_total: Decimal = CERO
         self._simbolo: str = ""
-        self.setMinimumHeight(210)
+        self.setMinimumHeight(230)
 
     def actualizar_datos(
         self,
@@ -52,6 +53,9 @@ class GraficosFinancieros(QWidget):
         self._categorias = [("Ejecución global", gasto_categoria, tope)]
         self._liquidez_items = [
             (f"Cuenta {i}", v) for i, v in enumerate(liquidez, start=1) if v > CERO
+        ]
+        self._liquidez_cuentas_detalle = [
+            (f"Cuenta {i}", v, v) for i, v in enumerate(liquidez, start=1) if v > CERO
         ]
         self._liquidez_total = sum((v for _n, v in self._liquidez_items), CERO)
         self.update()
@@ -90,14 +94,21 @@ class GraficosFinancieros(QWidget):
         self._categorias = categorias[:5]
 
         liquidez_items: list[tuple[str, Decimal]] = []
+        liquidez_detalle: list[tuple[str, Decimal, Decimal]] = []
         for cuenta in saldos_cuentas:
             if not bool(cuenta.get("activa", True)):
                 continue
             valor = cuenta.get("saldo_en_principal")
+            valor_ini = cuenta.get("saldo_inicial_en_principal")
             if isinstance(valor, Decimal) and valor > CERO:
-                liquidez_items.append((str(cuenta.get("nombre") or "Cuenta"), valor))
+                nombre_cta = str(cuenta.get("nombre") or "Cuenta")
+                ini_dec = valor_ini if isinstance(valor_ini, Decimal) and valor_ini > CERO else CERO
+                liquidez_items.append((nombre_cta, valor))
+                liquidez_detalle.append((nombre_cta, valor, ini_dec))
         liquidez_items.sort(key=lambda item: item[1], reverse=True)
+        liquidez_detalle.sort(key=lambda item: item[1], reverse=True)
         self._liquidez_items = liquidez_items[:6]
+        self._liquidez_cuentas_detalle = liquidez_detalle[:6]
         total_liq = resumen_tablero.get("liquidez_cuentas")
         self._liquidez_total = (
             total_liq
@@ -145,21 +156,30 @@ class GraficosFinancieros(QWidget):
         pintor.setPen(QPen(linea_guia, 1))
         pintor.drawRect(0, 0, self.width() - 1, self.height() - 1)
 
-        tercio = ancho // 3
-        pintor.drawLine(tercio, 8, tercio, alto - 8)
-        pintor.drawLine(tercio * 2, 8, tercio * 2, alto - 8)
+        mitad_x = ancho // 2
+        alto_liq = max(92, min(145, int(alto * 0.44)))
+        pintor.drawLine(mitad_x, 8, mitad_x, alto - 8)
+        pintor.drawLine(mitad_x + 8, alto_liq, ancho - 8, alto_liq)
 
-        self._dibujar_barras(pintor, 0, tercio, alto, texto, linea_guia)
-        self._dibujar_presupuesto(pintor, tercio, tercio, alto, texto, linea_guia, acento)
-        self._dibujar_liquidez(
+        self._dibujar_presupuesto(pintor, 0, mitad_x, alto, texto, linea_guia, acento)
+        self._dibujar_liquidez_doble_barra(
             pintor,
-            tercio * 2,
-            ancho - tercio * 2,
-            alto,
+            mitad_x,
+            0,
+            ancho - mitad_x,
+            alto_liq,
             texto,
-            color_centro,
-            color_anillo_vacio,
+            linea_guia,
             acento,
+        )
+        self._dibujar_barras(
+            pintor,
+            mitad_x,
+            alto_liq,
+            ancho - mitad_x,
+            alto - alto_liq,
+            texto,
+            linea_guia,
         )
         pintor.end()
 
@@ -167,25 +187,36 @@ class GraficosFinancieros(QWidget):
         self,
         pintor: QPainter,
         x: int,
+        y: int,
         ancho: int,
         alto: int,
         color_texto: QColor,
         color_guia: QColor,
     ) -> None:
         margen_x = 12
-        cabecera_y = 26
-        base_y = alto - 28
-        alto_util = max(30, base_y - cabecera_y - 10)
+        cabecera_y = y + 24
+        base_y = y + alto - 22
+        alto_util = max(24, base_y - cabecera_y - 6)
 
         fuente = pintor.font()
         fuente.setBold(True)
         pintor.setFont(fuente)
         pintor.setPen(color_texto)
-        pintor.drawText(x + margen_x, 18, "Ingresos vs. Gastos (6 meses)")
+        pintor.drawText(x + margen_x, y + 17, "Ingresos vs. Gastos (6 meses)")
 
         fuente.setBold(False)
         fuente.setPointSize(max(7, fuente.pointSize() - 1))
         pintor.setFont(fuente)
+
+        color_ingreso = QColor("#22C55E")
+        color_gasto = QColor("#EF4444")
+        if ancho >= 250:
+            lx_ing = x + ancho - 118
+            pintor.fillRect(lx_ing, y + 9, 7, 7, color_ingreso)
+            pintor.drawText(lx_ing + 10, y + 16, "Ingresos")
+            lx_gas = x + ancho - 58
+            pintor.fillRect(lx_gas, y + 9, 7, 7, color_gasto)
+            pintor.drawText(lx_gas + 10, y + 16, "Gastos")
 
         cantidad = max(1, len(self._ingresos))
         maximo = max(self._ingresos + self._gastos + [UNO])
@@ -195,9 +226,6 @@ class GraficosFinancieros(QWidget):
 
         pintor.setPen(QPen(color_guia, 1))
         pintor.drawLine(x + margen_x, base_y, x + ancho - margen_x, base_y)
-
-        color_ingreso = QColor("#22C55E")
-        color_gasto = QColor("#EF4444")
 
         for idx in range(cantidad):
             gx = x + margen_x + idx * paso_grupo + 2
@@ -214,7 +242,7 @@ class GraficosFinancieros(QWidget):
             etiqueta = self._etiquetas_meses[idx][:6] if idx < len(self._etiquetas_meses) else ""
             pintor.setPen(color_texto)
             pintor.drawText(
-                QRect(gx - 2, base_y + 4, paso_grupo, 18),
+                QRect(gx - 2, base_y + 3, paso_grupo, 16),
                 Qt.AlignmentFlag.AlignCenter,
                 etiqueta,
             )
@@ -277,87 +305,96 @@ class GraficosFinancieros(QWidget):
                 pintor.fillRect(x + margen_x, by, relleno, bh, color_barra)
             y_actual += espacio_fila
 
-    def _dibujar_liquidez(
+    def _dibujar_liquidez_doble_barra(
         self,
         pintor: QPainter,
         x: int,
+        y: int,
         ancho: int,
         alto: int,
         color_texto: QColor,
-        color_fondo: QColor,
         color_guia: QColor,
         color_acento: QColor,
     ) -> None:
+        from fdc_skema.interfaz.vistas._ayudantes import obtener_decimales_monto_ui
+
         margen_x = 12
+        dec = obtener_decimales_monto_ui()
         fuente = pintor.font()
         fuente.setBold(True)
         pintor.setFont(fuente)
         pintor.setPen(color_texto)
-        pintor.drawText(x + margen_x, 18, "Liquidez por cuenta")
+        pintor.drawText(x + margen_x, y + 17, "Liquidez por cuenta")
+
+        total_txt = formatear_monto_contable(self._liquidez_total, dec)
+        pintor.drawText(
+            QRect(x + margen_x, y + 5, max(40, ancho - margen_x * 2), 16),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            f"Total: {self._simbolo} {total_txt}".strip(),
+        )
 
         fuente.setBold(False)
         fuente.setPointSize(max(7, fuente.pointSize() - 1))
         pintor.setFont(fuente)
 
-        diametro = max(70, min(ancho - 28, alto - 78))
-        cx = x + ancho // 2
-        cy = 30 + diametro // 2
-        rect_ext = QRect(cx - diametro // 2, cy - diametro // 2, diametro, diametro)
+        if not self._liquidez_cuentas_detalle:
+            pintor.drawText(
+                QRect(x + margen_x, y + 26, max(40, ancho - margen_x * 2), max(20, alto - 34)),
+                Qt.AlignmentFlag.AlignCenter,
+                "Sin cuentas activas con saldo positivo.",
+            )
+            return
 
-        total = sum((v for _n, v in self._liquidez_items), CERO)
-        colores = [
-            color_acento,
-            QColor("#22C55E"),
-            QColor("#A855F7"),
-            QColor("#F59E0B"),
-            QColor("#06B6D4"),
-            QColor("#F43F5E"),
-        ]
-
-        if total <= CERO or not self._liquidez_items:
-            pintor.setPen(Qt.PenStyle.NoPen)
-            pintor.setBrush(color_guia)
-            pintor.drawEllipse(rect_ext)
-        else:
-            angulo_inicio = 0
-            for idx, (_nombre, valor) in enumerate(self._liquidez_items):
-                if idx == len(self._liquidez_items) - 1:
-                    angulo_arco = 5760 - angulo_inicio
-                else:
-                    calculo = (valor * ANGULO_COMPLETO / total).quantize(
-                        UN_ENTERO, rounding=ROUND_HALF_UP
-                    )
-                    angulo_arco = max(0, int(calculo))
-                pintor.setPen(Qt.PenStyle.NoPen)
-                pintor.setBrush(colores[idx % len(colores)])
-                pintor.drawPie(rect_ext, angulo_inicio, angulo_arco)
-                angulo_inicio += angulo_arco
-
-        interno = (diametro * 58) // 100
-        rect_int = QRect(cx - interno // 2, cy - interno // 2, interno, interno)
-        pintor.setBrush(color_fondo)
-        pintor.setPen(Qt.PenStyle.NoPen)
-        pintor.drawEllipse(rect_int)
-
-        from fdc_skema.interfaz.vistas._ayudantes import obtener_decimales_monto_ui
-
-        pintor.setPen(color_texto)
-        total_txt = formatear_monto_contable(self._liquidez_total, obtener_decimales_monto_ui())
-        pintor.drawText(
-            rect_int,
-            Qt.AlignmentFlag.AlignCenter,
-            f"{self._simbolo} {total_txt}".strip(),
+        total_pos = sum((val for _n, val, _i in self._liquidez_cuentas_detalle), CERO)
+        escala_max = max(
+            [val for _n, val, _i in self._liquidez_cuentas_detalle]
+            + [ini for _n, _v, ini in self._liquidez_cuentas_detalle]
+            + [UNO]
         )
+        color_ref = QColor("#22C55E")
+        items = self._liquidez_cuentas_detalle[:4]
+        usar_dos_cols = len(items) >= 3 and ancho >= 270
+        columnas = 2 if usar_dos_cols else 1
+        ancho_col = (ancho - margen_x * 2 - (10 if usar_dos_cols else 0)) // columnas
+        filas_por_col = (len(items) + columnas - 1) // columnas
+        espacio_y = max(24, (alto - 42) // max(1, filas_por_col))
 
-        # Leyenda compacta
-        ly = rect_ext.bottom() + 8
-        for idx, (nombre, _valor) in enumerate(self._liquidez_items[:3]):
-            etiqueta = nombre if len(nombre) <= 18 else f"{nombre[:17]}…"
-            lx = x + margen_x
-            pintor.fillRect(lx, ly + 2, 8, 8, colores[idx % len(colores)])
+        for idx, (nombre, actual, inicial) in enumerate(items):
+            col = idx % columnas
+            fila = idx // columnas
+            bx = x + margen_x + col * (ancho_col + 10)
+            by = y + 26 + fila * espacio_y
+            pct = (
+                Decimal("0")
+                if total_pos <= CERO
+                else (actual * Decimal("100") / total_pos).quantize(UN_ENTERO, rounding=ROUND_HALF_UP)
+            )
+            etiqueta = nombre if len(nombre) <= 14 else f"{nombre[:13]}…"
+            val_txt = formatear_monto_contable(actual, dec)
             pintor.setPen(color_texto)
-            pintor.drawText(lx + 12, ly + 10, etiqueta)
-            ly += 13
+            pintor.drawText(
+                QRect(bx, by, ancho_col, 13),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"{etiqueta} · {self._simbolo} {val_txt} ({int(pct)}%)",
+            )
+            y_b1 = by + 13
+            pintor.fillRect(bx, y_b1, ancho_col, 5, color_guia)
+            w_act = _entero_proporcional(actual, escala_max, ancho_col)
+            if w_act > 0:
+                pintor.fillRect(bx, y_b1, w_act, 5, color_acento)
+
+            y_b2 = y_b1 + 6
+            pintor.fillRect(bx, y_b2, ancho_col, 4, color_guia)
+            w_ini = _entero_proporcional(inicial, escala_max, ancho_col)
+            if w_ini > 0:
+                pintor.fillRect(bx, y_b2, w_ini, 4, color_ref)
+
+        ly = y + alto - 13
+        pintor.fillRect(x + margen_x, ly + 2, 7, 6, color_acento)
+        pintor.setPen(color_texto)
+        pintor.drawText(x + margen_x + 10, ly + 8, "Actual")
+        pintor.fillRect(x + margen_x + 56, ly + 2, 7, 6, color_ref)
+        pintor.drawText(x + margen_x + 66, ly + 8, "Inicial")
 
 
 __all__ = ["GraficosFinancieros"]

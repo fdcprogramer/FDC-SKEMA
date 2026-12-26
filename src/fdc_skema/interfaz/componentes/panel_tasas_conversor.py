@@ -246,7 +246,9 @@ class DialogoTasasConversorMundial(QDialog):
         self._actualizando_combos = True
         try:
             entradas = self._recopilar_entradas_monedas()
-            principal = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]).upper()
+            principal = self.gestor_ajustes.moneda_base_visor or str(
+                self.servicio_finanzas.obtener_moneda_principal()["codigo"]
+            ).upper()
             visor_actual = self.gestor_ajustes.monedas_visor_superior
 
             for combo in (
@@ -307,31 +309,59 @@ class DialogoTasasConversorMundial(QDialog):
         mapa_bd = self.servicio_finanzas.obtener_mapa_monedas()
         codigo_origen = str(
             self.combo_moneda_origen.currentData()
+            or self.gestor_ajustes.moneda_base_visor
             or self.servicio_finanzas.obtener_moneda_principal()["codigo"]
         ).upper()
+        moneda_base = self.gestor_ajustes.moneda_base_visor or codigo_origen
+        simbolo_base = _obtener_simbolo_moneda(moneda_base, mapa_bd)
         monto = self.campo_monto_conversion.valor_decimal()
         simbolo_origen = _obtener_simbolo_moneda(codigo_origen, mapa_bd)
 
-        # Resumen rápido para las 3 monedas fijadas
+        # Resumen rápido para las 3 monedas fijadas (si origen == base, muestra cotización unitaria en base)
         partes_resumen: list[str] = []
         for codigo in self.gestor_ajustes.monedas_visor_superior:
             simbolo_dest = _obtener_simbolo_moneda(codigo, mapa_bd)
             try:
-                equiv = self.servicio_finanzas.convertir_entre_monedas(
-                    monto,
-                    codigo_origen,
-                    codigo,
-                    cache_tasas_usd=cache,
-                    decimales=dec,
-                )
-                partes_resumen.append(
-                    f"{codigo}: {simbolo_dest} {formatear_monto_contable(equiv, dec)}"
-                )
+                if codigo_origen == moneda_base and codigo != moneda_base:
+                    val_unit = self.servicio_finanzas.convertir_entre_monedas(
+                        Decimal("1"),
+                        codigo,
+                        moneda_base,
+                        cache_tasas_usd=cache,
+                        decimales=max(2, dec),
+                    )
+                    equiv = self.servicio_finanzas.convertir_entre_monedas(
+                        monto,
+                        codigo_origen,
+                        codigo,
+                        cache_tasas_usd=cache,
+                        decimales=dec,
+                    )
+                    partes_resumen.append(
+                        f"1 {codigo} = {simbolo_base} {formatear_monto_contable(val_unit, max(2, dec))} "
+                        f"({simbolo_dest} {formatear_monto_contable(equiv, dec)})"
+                    )
+                else:
+                    equiv = self.servicio_finanzas.convertir_entre_monedas(
+                        monto,
+                        codigo_origen,
+                        codigo,
+                        cache_tasas_usd=cache,
+                        decimales=dec,
+                    )
+                    partes_resumen.append(
+                        f"{codigo}: {simbolo_dest} {formatear_monto_contable(equiv, dec)}"
+                    )
             except ValueError:
                 partes_resumen.append(f"{codigo}: —")
         self.etiqueta_resumen_conversion.setText(
             f"{simbolo_origen} {formatear_monto_contable(monto, dec)} ({codigo_origen})  →  "
             + "   |   ".join(partes_resumen)
+        )
+
+        # Encabezado dinámico de columna de valor unitario en moneda base
+        self.tabla_tasas.setHorizontalHeaderLabels(
+            ["Código", "Moneda", "Símbolo", "Región", f"Valor (1 en {moneda_base})", "Equivalencia", "Estado"]
         )
 
         # Filtro y tabla mundial
@@ -360,10 +390,10 @@ class DialogoTasasConversorMundial(QDialog):
                 continue
 
             try:
-                tasa_uno = self.servicio_finanzas.convertir_entre_monedas(
+                tasa_uno_en_base = self.servicio_finanzas.convertir_entre_monedas(
                     Decimal("1"),
-                    codigo_origen,
                     codigo,
+                    moneda_base,
                     cache_tasas_usd=cache,
                     decimales=max(2, dec),
                 )
@@ -374,7 +404,7 @@ class DialogoTasasConversorMundial(QDialog):
                     cache_tasas_usd=cache,
                     decimales=dec,
                 )
-                texto_tasa = formatear_monto_contable(tasa_uno, max(2, dec))
+                texto_tasa = f"{simbolo_base} {formatear_monto_contable(tasa_uno_en_base, max(2, dec))}"
                 texto_equiv = f"{simbolo} {formatear_monto_contable(equivalencia, dec)}"
             except ValueError:
                 texto_tasa = "—"
@@ -547,26 +577,39 @@ class BarraVisorTasas(QFrame):
         cache = self.gestor_ajustes.cache_tasas_mundiales
         dec = max(2, self.gestor_ajustes.decimales_monto)
         mapa_bd = self.servicio_finanzas.obtener_mapa_monedas()
-        principal = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]).upper()
+        moneda_base = self.gestor_ajustes.moneda_base_visor or str(
+            self.servicio_finanzas.obtener_moneda_principal()["codigo"]
+        ).upper()
+        simbolo_base = _obtener_simbolo_moneda(moneda_base, mapa_bd)
         portal = obtener_portal_tasas(self.gestor_ajustes.portal_tasas)
         fecha = self.gestor_ajustes.fecha_actualizacion_tasas or "sin sincronizar"
 
         for chip, codigo in zip(self.etiquetas_monedas, visor):
-            simbolo = _obtener_simbolo_moneda(codigo, mapa_bd)
+            dec_chip = dec
             try:
                 tasa = self.servicio_finanzas.convertir_entre_monedas(
                     Decimal("1"),
-                    principal,
                     codigo,
+                    moneda_base,
                     cache_tasas_usd=cache,
                     decimales=dec,
                 )
+                if codigo != moneda_base and tasa == Decimal("0"):
+                    dec_chip = max(4, dec)
+                    tasa = self.servicio_finanzas.convertir_entre_monedas(
+                        Decimal("1"),
+                        codigo,
+                        moneda_base,
+                        cache_tasas_usd=cache,
+                        decimales=dec_chip,
+                    )
             except ValueError:
                 tasa = Decimal("1.00")
-            chip.setText(f"{codigo} {simbolo} {formatear_monto_contable(tasa, dec)}")
+            chip.setText(f"{codigo} {simbolo_base} {formatear_monto_contable(tasa, dec_chip)}")
 
         self.setToolTip(
-            f"Base: {principal} · Portal: {portal.nombre} · Actualización: {fecha}\n"
+            f"Moneda base: {moneda_base} ({simbolo_base}) · Portal: {portal.nombre} · Actualización: {fecha}\n"
+            "Cada ficha muestra cuánto vale 1 unidad de esa divisa en tu moneda base.\n"
             "Haz clic para abrir la lista mundial de tasas y el conversor multimoneda."
         )
 
