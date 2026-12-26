@@ -1,5 +1,26 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.5] — 2026-12-26
+
+Corrección integral del recorte horizontal del **calendario navegador** y liberación de **todos los divisores verticales y horizontales** (`QSplitter` reales, con área de agarre de `6 px`, incl. las divisiones internas de los gráficos de **Resumen Financiero**) para `Linux x86_64`, preservando íntegramente los datos de usuarios existentes.
+
+### Correcciones y mejoras
+- **Calendario navegador sin recorte horizontal (`VentanaEspacioTrabajo`):**
+  - `self.pila_vistas` usa `QSizePolicy.Policy.Ignored` para impedir que la pestaña más ancha (`VistaEstadosCuenta`) empuje y bloquee la columna derecha.
+  - La cuadrícula interna (`qt_calendar_calendarview`) desactiva las barras de desplazamiento, ajusta `minimumSectionSize` (`28 px` horizontal / `20 px` vertical) con `ResizeMode.Stretch` y fija el desplazamiento horizontal en `0` para mostrar siempre las 7 columnas (`dom`–`sáb`) completas.
+- **Divisores reales en `Resumen Financiero` (`GraficosFinancieros`):** las líneas fijas entre `Gastos vs. Presupuesto`, `Liquidez por cuenta` e `Ingresos vs. Gastos (6 meses)` ahora son **`QSplitter` reales**, no colapsables, arrastrables y persistidos en `ajustes.json` (`tablero_graficos_horizontal` y `tablero_graficos_derecha`).
+- **Divisores cómodos de arrastrar en toda la aplicación (`temas.py`):** se amplió la zona interactiva de `QSplitter::handle` de `2 px` a **`6 px`** manteniendo una línea central nítida de `~2 px` que se resalta con el color de acento al pasar o pulsar el cursor.
+- **Compactación responsiva:** `VistaEstadosCuenta`, `VistaCuentasCategorias`, `LienzoCuaderno` y `CalculadoraContable` permiten arrastrar los divisores con amplio recorrido en cualquier dirección; claves de divisor actualizadas (`v3` / `v2`) para sustituir proporciones antiguas bloqueadas.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.5_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.5-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.5-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.5-py3-none-any.whl` y `fdc_skema-0.1.5.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.4] — 2026-12-26
 
 Acciones rápidas al pasar el cursor sobre cualquier actividad agendada o compromiso financiero tanto en el **itinerario del Modo Widget** como en el **panel lateral Asuntos** del **Espacio de Trabajo** (`Linux x86_64`, preservando íntegramente los datos de usuarios existentes).

@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPalette, QPixmap
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar, QTableView
 
 from fdc_skema import asegurar_desktop_file, sincronizar_autostart_escritorio
 from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
@@ -1560,7 +1560,69 @@ def main() -> None:
             "boton_completar del panel derecho no liquidó el compromiso pendiente.",
         )
         print("OK [10/10]: Acciones rápidas hover (completar, posponer, eliminar) en Widget y Espacio de Trabajo.")
-        print("EXITO TOTAL: 10/10 bloques de la prueba UI offscreen aprobados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 11: Calendario sin recorte horizontal y divisores QSplitter
+        #            con zona de agarre >= 6 px y recorrido real libre
+        # ------------------------------------------------------------------
+        ventana.cambiar_a_ambito("personal")
+        ventana.activar_pestana_por_indice(0)
+        ventana.resize(1480, 820)
+        ventana.show()
+        _procesar_eventos(app)
+
+        vista_cal = ventana.calendario_navegador.findChild(QTableView, "qt_calendar_calendarview")
+        _asegurar(vista_cal is not None, "No se encontró qt_calendar_calendarview.")
+        anchos_cols = [vista_cal.columnWidth(c) for c in range(7)]
+        _asegurar(
+            vista_cal.horizontalScrollBar().value() == 0
+            and vista_cal.horizontalScrollBar().maximum() == 0,
+            f"El calendario navegador tiene desplazamiento horizontal oculto: val={vista_cal.horizontalScrollBar().value()}, max={vista_cal.horizontalScrollBar().maximum()}",
+        )
+        _asegurar(
+            all(w >= 28 for w in anchos_cols) and sum(anchos_cols) <= vista_cal.viewport().width() + 2,
+            f"Columnas del calendario recortadas: cols={anchos_cols}, viewport={vista_cal.viewport().width()}",
+        )
+
+        # Verificar que cada divisor tiene childrenCollapsible=False, agarre >= 6 px y recorrido real >= 50 px
+        divisores_clave = [
+            ("divisor_principal", ventana.divisor_principal, [700, 760], [1000, 460]),
+            ("divisor_calendario_dia", ventana.divisor_calendario_dia, [240, 260], [340, 160]),
+            ("divisor_derecho", ventana.divisor_derecho, [230, 570], [350, 450]),
+            ("vista_tablero.divisor_superior", ventana.vista_tablero.divisor_superior, [220, 460], [360, 320]),
+            ("graficos.divisor_graficos_horizontal", ventana.vista_tablero.graficos.divisor_graficos_horizontal, [180, 280], [290, 170]),
+            ("graficos.divisor_graficos_derecha", ventana.vista_tablero.graficos.divisor_graficos_derecha, [90, 170], [160, 100]),
+        ]
+        for nombre_div, div, pos_a, pos_b in divisores_clave:
+            _asegurar(div.childrenCollapsible() is False, f"{nombre_div} permite colapsar hijos.")
+            agarre = div.handle(1)
+            medida_agarre = agarre.width() if div.orientation() == Qt.Orientation.Horizontal else agarre.height()
+            _asegurar(
+                medida_agarre >= 6,
+                f"El agarre de {nombre_div} es muy estrecho: {medida_agarre}px (esperado >= 6px).",
+            )
+            div.setSizes(pos_a)
+            _procesar_eventos(app, 6)
+            tam_a = div.sizes()[0]
+            div.setSizes(pos_b)
+            _procesar_eventos(app, 6)
+            tam_b = div.sizes()[0]
+            _asegurar(
+                abs(tam_b - tam_a) >= 50,
+                f"{nombre_div} no tiene suficiente recorrido real: {tam_a} -> {tam_b}",
+            )
+
+        # Verificar que al achicar calendario a su mínimo (225px) sigue sin recortar columnas
+        ventana.divisor_calendario_dia.setSizes([225, 290])
+        _procesar_eventos(app, 6)
+        anchos_min = [vista_cal.columnWidth(c) for c in range(7)]
+        _asegurar(
+            vista_cal.horizontalScrollBar().value() == 0
+            and sum(anchos_min) <= vista_cal.viewport().width() + 2,
+            f"Calendario recortado al ancho mínimo: cols={anchos_min}, viewport={vista_cal.viewport().width()}",
+        )
+        print("OK [11/11]: Calendario sin recorte y todos los divisores (incl. gráficos) ajustables >= 6px.")
+        print("EXITO TOTAL: 11/11 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

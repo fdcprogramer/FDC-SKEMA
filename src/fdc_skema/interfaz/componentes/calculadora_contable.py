@@ -465,7 +465,7 @@ class CalculadoraContable(QWidget):
 
         self.cinta = QPlainTextEdit()
         self.cinta.setReadOnly(True)
-        self.cinta.setMinimumHeight(56)
+        self.cinta.setMinimumHeight(40)
         self.cinta.setPlaceholderText("Cinta de auditoría contable…")
         lay_cinta.addWidget(self.cinta, 1)
 
@@ -572,6 +572,7 @@ class CalculadoraContable(QWidget):
         ]
         for texto, fila, col, accion, ayuda in botones:
             btn = QPushButton(texto)
+            btn.setObjectName("botonTeclaCalculadora")
             if ayuda:
                 btn.setToolTip(ayuda)
             btn.clicked.connect(accion)

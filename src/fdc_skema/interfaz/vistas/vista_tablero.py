@@ -123,7 +123,7 @@ class VistaTablero(QWidget):
         zona_barras.setWidget(self.contenedor_barras)
         lay_presup.addWidget(zona_barras, 1)
 
-        self.graficos = GraficosFinancieros()
+        self.graficos = GraficosFinancieros(gestor_ajustes=self.gestor_ajustes)
         self.divisor_superior.addWidget(panel_presup)
         self.divisor_superior.addWidget(self.graficos)
         self.divisor_vertical.addWidget(self.divisor_superior)

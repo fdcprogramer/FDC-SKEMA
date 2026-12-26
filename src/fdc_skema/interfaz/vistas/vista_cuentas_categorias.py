@@ -85,6 +85,9 @@ class VistaCuentasCategorias(QWidget):
         formulario = QFormLayout()
         fila_cat_mon = QHBoxLayout()
         self.selector_catalogo_monedas = QComboBox()
+        self.selector_catalogo_monedas.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         for moneda_cat in listar_catalogo_monedas():
             self.selector_catalogo_monedas.addItem(
                 f"{moneda_cat.codigo} · {moneda_cat.nombre} ({moneda_cat.simbolo}) — {moneda_cat.region}",

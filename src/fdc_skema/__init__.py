@@ -48,7 +48,7 @@ from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.4"
+VERSION_APLICACION = "0.1.5"
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,

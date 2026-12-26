@@ -54,7 +54,7 @@ class LienzoCuaderno(QWidget):
 
         self.editor_texto = QPlainTextEdit()
         self.editor_texto.setPlaceholderText("Notas rápidas del día…")
-        self.editor_texto.setMinimumHeight(54)
+        self.editor_texto.setMinimumHeight(42)
 
         self.calculadora = CalculadoraContable(gestor_ajustes=self.gestor_ajustes)
         self.calculadora.texto_para_nota.connect(self._insertar_linea_en_notas)

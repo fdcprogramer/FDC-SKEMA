@@ -583,6 +583,10 @@ QPushButton {{
     font-weight: 600;
     min-height: 20px;
 }}
+QPushButton#botonTeclaCalculadora {{
+    padding: 3px 6px;
+    min-height: 16px;
+}}
 QPushButton:hover {{
     background-color: {fondo_hover};
     border: 1px solid {p.acento};
@@ -779,16 +783,35 @@ QCalendarWidget QAbstractItemView:disabled {{
     color: {p.texto_atenuado};
 }}
 QSplitter::handle {{
-    background-color: {borde_suave};
+    background-color: transparent;
 }}
 QSplitter::handle:horizontal {{
-    width: 2px;
+    width: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 transparent, stop:0.33 transparent,
+        stop:0.34 {borde_suave}, stop:0.66 {borde_suave},
+        stop:0.67 transparent, stop:1 transparent);
 }}
 QSplitter::handle:vertical {{
-    height: 2px;
+    height: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 transparent, stop:0.33 transparent,
+        stop:0.34 {borde_suave}, stop:0.66 {borde_suave},
+        stop:0.67 transparent, stop:1 transparent);
 }}
-QSplitter::handle:hover {{
-    background-color: {p.acento};
+QSplitter::handle:horizontal:hover,
+QSplitter::handle:horizontal:pressed {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {color_rgba(p.acento, 28)}, stop:0.30 {color_rgba(p.acento, 45)},
+        stop:0.31 {p.acento}, stop:0.69 {p.acento},
+        stop:0.70 {color_rgba(p.acento, 45)}, stop:1 {color_rgba(p.acento, 28)});
+}}
+QSplitter::handle:vertical:hover,
+QSplitter::handle:vertical:pressed {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 {color_rgba(p.acento, 28)}, stop:0.30 {color_rgba(p.acento, 45)},
+        stop:0.31 {p.acento}, stop:0.69 {p.acento},
+        stop:0.70 {color_rgba(p.acento, 45)}, stop:1 {color_rgba(p.acento, 28)});
 }}
 QMenu {{
     background-color: {fondo_popup};
@@ -1082,11 +1105,18 @@ QWidget#widgetCalendarioFlotante QWidget#contenidoHorario {{
     background-color: transparent;
 }}
 QWidget#widgetCalendarioFlotante QSplitter::handle {{
-    background-color: {color_rgba(p.acento, 48)};
-    width: 2px;
+    width: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 transparent, stop:0.33 transparent,
+        stop:0.34 {color_rgba(p.acento, 48)}, stop:0.66 {color_rgba(p.acento, 48)},
+        stop:0.67 transparent, stop:1 transparent);
 }}
-QWidget#widgetCalendarioFlotante QSplitter::handle:hover {{
-    background-color: {p.acento};
+QWidget#widgetCalendarioFlotante QSplitter::handle:hover,
+QWidget#widgetCalendarioFlotante QSplitter::handle:pressed {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 {color_rgba(p.acento, 28)}, stop:0.30 {color_rgba(p.acento, 45)},
+        stop:0.31 {p.acento}, stop:0.69 {p.acento},
+        stop:0.70 {color_rgba(p.acento, 45)}, stop:1 {color_rgba(p.acento, 28)});
 }}
 QWidget#widgetCalendarioFlotante QCheckBox {{
     background-color: transparent;

@@ -78,7 +78,10 @@ class VistaEstadosCuenta(QWidget):
         barra_filtros.setSpacing(6)
         barra_filtros.addWidget(QLabel("Cuenta:"))
         self.selector_cuenta = QComboBox()
-        self.selector_cuenta.setMinimumWidth(200)
+        self.selector_cuenta.setMinimumWidth(130)
+        self.selector_cuenta.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.selector_cuenta.currentIndexChanged.connect(self._consultar_estado)
         barra_filtros.addWidget(self.selector_cuenta, 1)
 
@@ -146,17 +149,19 @@ class VistaEstadosCuenta(QWidget):
         lay_acc = QVBoxLayout(grupo_acciones)
         lay_acc.setSpacing(6)
 
-        fila_conc = QHBoxLayout()
-        fila_conc.addWidget(QLabel("Saldo extracto bancario:"))
+        fila_conc_datos = QHBoxLayout()
+        fila_conc_datos.addWidget(QLabel("Saldo extracto bancario:"))
         self.campo_saldo_banco = CampoMontoContable(decimales=obtener_decimales_monto_ui())
-        self.campo_saldo_banco.setMinimumWidth(140)
+        self.campo_saldo_banco.setMinimumWidth(120)
         self.campo_saldo_banco.valor_cambiado.connect(lambda _v: self._actualizar_diferencia_conciliacion())
-        fila_conc.addWidget(self.campo_saldo_banco)
+        fila_conc_datos.addWidget(self.campo_saldo_banco)
 
         self.etiqueta_estado_conciliacion = QLabel("Selecciona una cuenta para conciliar.")
         self.etiqueta_estado_conciliacion.setWordWrap(True)
-        fila_conc.addWidget(self.etiqueta_estado_conciliacion, 1)
+        fila_conc_datos.addWidget(self.etiqueta_estado_conciliacion, 1)
+        lay_acc.addLayout(fila_conc_datos)
 
+        fila_conc_botones = QHBoxLayout()
         self.boton_alternar_conciliado = QPushButton("Marcar / Desmarcar ✓")
         self.boton_alternar_conciliado.clicked.connect(self._alternar_conciliacion_seleccionado)
         self.boton_conciliar_periodo = QPushButton("Conciliar todo el periodo")
@@ -168,8 +173,9 @@ class VistaEstadosCuenta(QWidget):
             self.boton_conciliar_periodo,
             self.boton_ajuste_conciliacion,
         ):
-            fila_conc.addWidget(boton)
-        lay_acc.addLayout(fila_conc)
+            fila_conc_botones.addWidget(boton)
+        fila_conc_botones.addStretch(1)
+        lay_acc.addLayout(fila_conc_botones)
 
         fila_port = QHBoxLayout()
         self.boton_plantilla_csv = QPushButton("Descargar plantilla CSV")

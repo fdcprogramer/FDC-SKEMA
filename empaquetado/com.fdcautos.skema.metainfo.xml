@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.1.5" date="2026-12-26">
+      <description>
+        <p>Corrección integral del recorte horizontal del calendario navegador (dom..sáb siempre visibles), desbloqueo de todos los divisores del Espacio de Trabajo, conversión de las divisiones internas de Resumen Financiero (Gastos vs. Presupuesto, Liquidez por cuenta e Ingresos vs. Gastos) en QSplitter reales arrastrables y persistentes, y ampliación del área interactiva de agarre de todos los divisores a 6 px.</p>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-26">
       <description>
         <p>Acciones rápidas al pasar el cursor (Marcar completado/Reabrir/Liquidar, Posponer con atajos rápidos y fecha/hora editable, y Eliminar) en cualquier tarea, evento, fecha o compromiso financiero tanto en el itinerario del Modo Widget como en el panel lateral Asuntos del Espacio de Trabajo, con sincronización cruzada instantánea.</p>

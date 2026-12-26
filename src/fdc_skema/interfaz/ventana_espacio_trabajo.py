@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTabBar,
@@ -259,8 +261,9 @@ class VentanaEspacioTrabajo(QWidget):
 
         # Zona izquierda: navegación superior y vistas contables
         izquierda = QWidget()
+        izquierda.setMinimumWidth(560)
         diseno_izq = QVBoxLayout(izquierda)
-        diseno_izq.setContentsMargins(0, 0, 4, 0)
+        diseno_izq.setContentsMargins(0, 0, 2, 0)
         cabecera = QHBoxLayout()
         cabecera.setSpacing(6)
         self.boton_ambito_personal = QPushButton("Personal")
@@ -302,6 +305,7 @@ class VentanaEspacioTrabajo(QWidget):
         diseno_izq.addWidget(self.barra_pestanas)
 
         self.pila_vistas = QStackedWidget()
+        self.pila_vistas.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.vista_tablero = VistaTablero(
             self.servicio_finanzas,
             self.servicio_agenda,
@@ -366,12 +370,13 @@ class VentanaEspacioTrabajo(QWidget):
         self.calendario_navegador.setVerticalHeaderFormat(
             QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
         )
-        self.calendario_navegador.setMinimumWidth(235)
+        self.calendario_navegador.setMinimumWidth(225)
+        self._configurar_geometria_calendario()
         self.panel_horario = QScrollArea()
         self.panel_horario.setWidgetResizable(True)
         self.panel_horario.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.panel_horario.setFrameShape(QFrame.Shape.StyledPanel)
-        self.panel_horario.setMinimumWidth(190)
+        self.panel_horario.setMinimumWidth(155)
         self.panel_horario.viewport().setAutoFillBackground(False)
         self.contenedor_horario = QWidget()
         self.diseno_horario = QVBoxLayout(self.contenedor_horario)
@@ -383,23 +388,28 @@ class VentanaEspacioTrabajo(QWidget):
         self.divisor_calendario_dia.addWidget(self.panel_horario)
         self._restaurar_divisor(
             self.divisor_calendario_dia,
-            "espacio_divisor_calendario_dia_v2",
-            [255, 225],
-            minimos=[235, 185],
+            "espacio_divisor_calendario_dia_v3",
+            [285, 225],
+            minimos=[225, 155],
         )
 
         self.lienzo = LienzoCuaderno(gestor_ajustes=self.gestor_ajustes)
         self.divisor_derecho.addWidget(self.divisor_calendario_dia)
         self.divisor_derecho.addWidget(self.lienzo)
-        self.divisor_derecho.setMinimumWidth(435)
-        self._restaurar_divisor(self.divisor_derecho, "espacio_divisor_derecho", [310, 440])
+        self.divisor_derecho.setMinimumWidth(390)
+        self._restaurar_divisor(
+            self.divisor_derecho,
+            "espacio_divisor_derecho_v2",
+            [295, 455],
+            minimos=[180, 260],
+        )
 
         self.divisor_principal.addWidget(self.divisor_derecho)
         self._restaurar_divisor(
             self.divisor_principal,
-            "espacio_divisor_principal_v2",
-            [980, 495],
-            minimos=[620, 435],
+            "espacio_divisor_principal_v3",
+            [965, 515],
+            minimos=[560, 390],
         )
 
         # Conexiones
@@ -503,6 +513,20 @@ class VentanaEspacioTrabajo(QWidget):
                 return True
         return super().eventFilter(objeto, evento)
 
+    def _configurar_geometria_calendario(self) -> None:
+        vista_interna = self.calendario_navegador.findChild(QTableView, "qt_calendar_calendarview")
+        if vista_interna is None:
+            return
+        vista_interna.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        vista_interna.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        cab_h = vista_interna.horizontalHeader()
+        cab_h.setMinimumSectionSize(28)
+        cab_h.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        cab_v = vista_interna.verticalHeader()
+        cab_v.setMinimumSectionSize(20)
+        cab_v.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        vista_interna.horizontalScrollBar().setValue(0)
+
     def _aplicar_tema_ventana(self) -> None:
         if self.gestor_temas is not None:
             paleta = self.gestor_temas.paleta_activa()
@@ -523,6 +547,7 @@ class VentanaEspacioTrabajo(QWidget):
             color_atenuado = QColor("#94A3B8")
             color_normal = QColor("#E2E8F0")
             color_fondo_cabecera = QColor(0, 0, 0, 0)
+        self._configurar_geometria_calendario()
 
         formato_fin_semana = QTextCharFormat()
         formato_fin_semana.setForeground(color_atenuado)
@@ -747,6 +772,7 @@ class VentanaEspacioTrabajo(QWidget):
             self.calendario_navegador.setSelectedDate(fecha_qt)
 
     def _al_cambiar_fecha(self) -> None:
+        self._configurar_geometria_calendario()
         self.guardar_pendientes()
         self._sincronizar_hoja()
         self._refrescar_panel_horario()
