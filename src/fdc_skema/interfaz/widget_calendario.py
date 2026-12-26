@@ -41,15 +41,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
+    BarraAccionesHoverAgenda,
+    DialogoPosponerActividad,
+)
 from fdc_skema.interfaz.temas import (
     GestorTemas,
     PaletaAplicacion,
     construir_qss_widget_flotante,
 )
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
-from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada
+from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
 from fdc_skema.nucleo.rutas_sistema import obtener_ruta_socket_ipc
 from fdc_skema.nucleo.servicio_agenda import (
+    CompromisoFinancieroDia,
     EventoAgenda,
     IndicadorDiaMes,
     ServicioAgenda,
@@ -309,6 +314,27 @@ class _CeldaDiaCalendario(QWidget):
         pintor.end()
 
 
+class _ContenedorItemItinerario(QFrame):
+    """Contenedor de actividad del itinerario que muestra acciones rápidas al pasar el cursor."""
+
+    def __init__(
+        self,
+        barra_hover: BarraAccionesHoverAgenda,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("itemItinerarioHover")
+        self.barra_hover = barra_hover
+
+    def enterEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(True)
+        super().enterEvent(evento)
+
+    def leaveEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(False)
+        super().leaveEvent(evento)
+
+
 class WidgetCalendarioEscritorio(QWidget):
     """Puerta de entrada flotante con cristal translúcido, Días/Meses/Años e itinerario lateral."""
 
@@ -318,6 +344,7 @@ class WidgetCalendarioEscritorio(QWidget):
     solicitar_frente = Signal()
     solicitar_fondo = Signal()
     dia_cambiado = Signal(str)
+    agenda_modificada = Signal()
 
     def __init__(
         self,
@@ -1138,12 +1165,7 @@ class WidgetCalendarioEscritorio(QWidget):
             lay_sup.setSpacing(3)
             lay_sup.addWidget(QLabel("Todo el día y vencimientos"))
             for comp in resumen.compromisos:
-                estado_txt = " (Vencido)" if comp.vencido else ""
-                etiqueta_comp = QLabel(
-                    f"• {comp.concepto}: {comp.monto} {comp.codigo_moneda}{estado_txt}"
-                )
-                etiqueta_comp.setWordWrap(True)
-                lay_sup.addWidget(etiqueta_comp)
+                lay_sup.addWidget(self._construir_item_compromiso_itinerario(comp))
             for evento in eventos_todo_dia:
                 lay_sup.addWidget(self._construir_item_acordeon(evento))
             self.diseno_horario.addWidget(bloque_sup)
@@ -1173,10 +1195,42 @@ class WidgetCalendarioEscritorio(QWidget):
 
         self.diseno_horario.addStretch(1)
 
-    def _construir_item_acordeon(self, evento: EventoAgenda) -> QWidget:
-        contenedor = QWidget()
+    def _construir_item_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> QWidget:
+        texto_btn = "✓ Liquidar" if comp.origen == "movimiento_pendiente" else "✓ Listo"
+        barra_hover = BarraAccionesHoverAgenda(
+            completado=False,
+            texto_completar=texto_btn,
+        )
+        contenedor = _ContenedorItemItinerario(barra_hover)
         lay = QVBoxLayout(contenedor)
-        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setContentsMargins(3, 2, 3, 2)
+        lay.setSpacing(2)
+
+        estado_txt = " (Vencido)" if comp.vencido else ""
+        monto_txt = formatear_monto_contable(comp.monto, self.gestor_ajustes.decimales_monto)
+        etiqueta_comp = QLabel(
+            f"• {comp.concepto}: {monto_txt} {comp.codigo_moneda}{estado_txt}"
+        )
+        etiqueta_comp.setWordWrap(True)
+        lay.addWidget(etiqueta_comp)
+        lay.addWidget(barra_hover)
+
+        barra_hover.completar_solicitado.connect(
+            lambda c=comp: self._completar_compromiso_itinerario(c)
+        )
+        barra_hover.posponer_solicitado.connect(
+            lambda c=comp: self._posponer_compromiso_itinerario(c)
+        )
+        barra_hover.eliminar_solicitado.connect(
+            lambda c=comp: self._eliminar_compromiso_itinerario(c)
+        )
+        return contenedor
+
+    def _construir_item_acordeon(self, evento: EventoAgenda) -> QWidget:
+        barra_hover = BarraAccionesHoverAgenda(completado=evento.completado)
+        contenedor = _ContenedorItemItinerario(barra_hover)
+        lay = QVBoxLayout(contenedor)
+        lay.setContentsMargins(2, 1, 2, 1)
         lay.setSpacing(2)
 
         fila = QHBoxLayout()
@@ -1190,11 +1244,31 @@ class WidgetCalendarioEscritorio(QWidget):
             fila.addWidget(casilla)
 
         prefijo_hora = f"{evento.hora_inicio} · " if evento.hora_inicio else ""
-        boton = QPushButton(f"{prefijo_hora}{evento.tipo_registro.capitalize()}: {evento.titulo}")
+        prefijo_ok = "✓ " if evento.completado and evento.tipo_registro != "tarea" else ""
+        boton = QPushButton(
+            f"{prefijo_ok}{prefijo_hora}{evento.tipo_registro.capitalize()}: {evento.titulo}"
+        )
         boton.setObjectName("botonAcordeon")
         boton.setCheckable(True)
+        if evento.completado:
+            fuente_btn = boton.font()
+            fuente_btn.setStrikeOut(True)
+            boton.setFont(fuente_btn)
         fila.addWidget(boton, 1)
         lay.addLayout(fila)
+        lay.addWidget(barra_hover)
+
+        barra_hover.completar_solicitado.connect(
+            lambda id_ev=evento.id, nuevo=not evento.completado: self._alternar_completado(
+                id_ev, nuevo
+            )
+        )
+        barra_hover.posponer_solicitado.connect(
+            lambda ev=evento: self._posponer_evento_itinerario(ev)
+        )
+        barra_hover.eliminar_solicitado.connect(
+            lambda id_ev=evento.id: self._eliminar_evento_inline(id_ev)
+        )
 
         detalle = QFrame()
         detalle.setObjectName("detalleAcordeon")
@@ -1238,6 +1312,12 @@ class WidgetCalendarioEscritorio(QWidget):
         lay.addWidget(detalle)
         return contenedor
 
+    def _notificar_cambio_agenda(self) -> None:
+        self._pintar_dias()
+        self._actualizar_resumen_dia()
+        self._cargar_itinerario_dia()
+        self.agenda_modificada.emit()
+
     def _crear_entrada_rapida(self) -> None:
         titulo = self.ed_rapido_titulo.text().strip()
         if not titulo:
@@ -1257,16 +1337,75 @@ class WidgetCalendarioEscritorio(QWidget):
         self.ed_rapido_titulo.clear()
         self.ed_rapido_inicio.clear()
         self.ed_rapido_fin.clear()
-        self._pintar_dias()
-        self._actualizar_resumen_dia()
-        self._cargar_itinerario_dia()
+        self._notificar_cambio_agenda()
 
     def _alternar_completado(self, id_evento: int, completado: bool) -> None:
         try:
             self.servicio_agenda.cambiar_estado_evento(id_evento, completado)
-            self._pintar_dias()
-            self._actualizar_resumen_dia()
+            self._notificar_cambio_agenda()
         except ErrorBovedaBloqueada:
+            return
+
+    def _posponer_evento_itinerario(self, evento: EventoAgenda) -> None:
+        dialogo = DialogoPosponerActividad(
+            titulo_actividad=evento.titulo,
+            fecha_actual=evento.fecha_inicio,
+            hora_inicio=evento.hora_inicio,
+            hora_fin=evento.hora_fin,
+            permite_hora=True,
+            gestor_temas=self.gestor_temas,
+            parent=self,
+        )
+        if dialogo.exec() != DialogoPosponerActividad.DialogCode.Accepted:
+            return
+        nueva_fecha, nueva_ini, nueva_fin = dialogo.resultado_reasignacion()
+        try:
+            self.servicio_agenda.posponer_evento(
+                evento.id,
+                nueva_fecha,
+                nueva_hora_inicio=nueva_ini,
+                nueva_hora_fin=nueva_fin,
+            )
+            self._notificar_cambio_agenda()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _completar_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> None:
+        try:
+            self.servicio_agenda.completar_compromiso_dia(comp, self._fecha_activa_obj)
+            self._notificar_cambio_agenda()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _posponer_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> None:
+        dialogo = DialogoPosponerActividad(
+            titulo_actividad=comp.concepto,
+            fecha_actual=self._fecha_activa_obj,
+            permite_hora=False,
+            gestor_temas=self.gestor_temas,
+            parent=self,
+        )
+        if dialogo.exec() != DialogoPosponerActividad.DialogCode.Accepted:
+            return
+        nueva_fecha, _ini, _fin = dialogo.resultado_reasignacion()
+        try:
+            self.servicio_agenda.posponer_compromiso_dia(
+                comp,
+                nueva_fecha,
+                fecha_actual=self._fecha_activa_obj,
+            )
+            self._notificar_cambio_agenda()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _eliminar_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> None:
+        try:
+            self.servicio_agenda.eliminar_compromiso_dia(
+                comp,
+                fecha_actual=self._fecha_activa_obj,
+            )
+            self._notificar_cambio_agenda()
+        except (ValueError, ErrorBovedaBloqueada):
             return
 
     def _guardar_edicion_inline(
@@ -1289,16 +1428,14 @@ class WidgetCalendarioEscritorio(QWidget):
                 notas=notas,
                 tipo_registro=evento.tipo_registro,
             )
-            self._cargar_itinerario_dia()
+            self._notificar_cambio_agenda()
         except (ValueError, ErrorBovedaBloqueada):
             return
 
     def _eliminar_evento_inline(self, id_evento: int) -> None:
         try:
             self.servicio_agenda.eliminar_evento(id_evento)
-            self._pintar_dias()
-            self._actualizar_resumen_dia()
-            self._cargar_itinerario_dia()
+            self._notificar_cambio_agenda()
         except ErrorBovedaBloqueada:
             return
 

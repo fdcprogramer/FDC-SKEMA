@@ -48,7 +48,7 @@ from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.3"
+VERSION_APLICACION = "0.1.4"
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,
@@ -583,12 +583,14 @@ def main() -> None:
     widget.solicitar_repliegue.connect(replegar_aplicacion)
     widget.solicitar_frente.connect(traer_aplicacion_al_frente)
     widget.solicitar_fondo.connect(enviar_aplicacion_al_fondo)
+    widget.agenda_modificada.connect(ventana.refrescar_todo)
     ventana.plegar_solicitado.connect(replegar_aplicacion)
     ventana.solicitar_configuracion.connect(lambda: abrir_configuracion_seccion(""))
     ventana.solicitar_configuracion_seccion.connect(abrir_configuracion_seccion)
     ventana.frente_solicitado.connect(traer_aplicacion_al_frente)
     ventana.fondo_solicitado.connect(enviar_aplicacion_al_fondo)
     ventana.cerrado_por_usuario.connect(restaurar_widget_tras_espacio)
+    ventana.agenda_modificada.connect(widget.refrescar)
 
     # Alertas de agenda (30 s) e inactividad
     def revisar_alertas_e_inactividad() -> None:

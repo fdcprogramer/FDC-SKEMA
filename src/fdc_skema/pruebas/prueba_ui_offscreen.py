@@ -13,10 +13,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from decimal import Decimal
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QKeyEvent, QPalette, QPixmap
+from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar
 
 from fdc_skema import asegurar_desktop_file, sincronizar_autostart_escritorio
+from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
+    BarraAccionesHoverAgenda,
+    DialogoPosponerActividad,
+)
 from fdc_skema.interfaz.componentes.calculadora_contable import evaluar_expresion_contable
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
@@ -32,9 +36,14 @@ from fdc_skema.interfaz.temas import (
     construir_qss,
     construir_qss_widget_flotante,
 )
-from fdc_skema.interfaz.ventana_espacio_trabajo import VentanaEspacioTrabajo
+from fdc_skema.interfaz.ventana_espacio_trabajo import (
+    VentanaEspacioTrabajo,
+    _TarjetaAsuntoDia,
+    _TarjetaCompromisoDia,
+)
 from fdc_skema.interfaz.widget_calendario import (
     WidgetCalendarioEscritorio,
+    _ContenedorItemItinerario,
     calcular_geometria_en_pantalla,
 )
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
@@ -1391,7 +1400,167 @@ def main() -> None:
             "No se generó el PDF de estado de cuenta desde UI.",
         )
         print("OK [9/9]: Perfiles con foto/logo en cabecera y VistaEstadosCuenta (conciliación + PDF).")
-        print("EXITO TOTAL: 9/9 bloques de la prueba UI offscreen aprobados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 10: Acciones rápidas hover (completar, posponer, eliminar)
+        #            en WidgetCalendarioEscritorio y VentanaEspacioTrabajo
+        # ------------------------------------------------------------------
+        manana_iso = (date.today() + timedelta(days=1)).isoformat()
+        id_ev_hover = servicio_agenda.agregar_evento(
+            titulo="Actividad Hover Widget",
+            fecha_inicio=hoy,
+            hora_inicio="11:00",
+            hora_fin="11:30",
+            ambito="personal",
+            tipo_registro="evento",
+        )
+        # Hover y acciones en itinerario del widget
+        widget.show()
+        widget._mostrar_itinerario_lateral()
+        widget._cargar_itinerario_dia()
+        _procesar_eventos(app)
+        item_widget = next(
+            (
+                it
+                for it in widget.contenido_horario.findChildren(_ContenedorItemItinerario)
+                if any("Actividad Hover Widget" in b.text() for b in it.findChildren(QPushButton))
+            ),
+            None,
+        )
+        _asegurar(item_widget is not None, "No se encontró el contenedor hover en el itinerario del widget.")
+        _asegurar(
+            not item_widget.barra_hover.isVisible(),
+            "La barra de acciones hover debe iniciar oculta en el itinerario.",
+        )
+        QApplication.sendEvent(
+            item_widget,
+            QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)),
+        )
+        _procesar_eventos(app)
+        _asegurar(
+            item_widget.barra_hover.isVisible(),
+            "Al entrar el cursor en el item del itinerario deben aparecer las acciones hover.",
+        )
+        QApplication.sendEvent(item_widget, QEvent(QEvent.Type.Leave))
+        _procesar_eventos(app)
+        _asegurar(
+            not item_widget.barra_hover.isVisible(),
+            "Al salir el cursor del item del itinerario deben ocultarse las acciones hover.",
+        )
+        # Completar desde barra hover en widget
+        item_widget.barra_hover.boton_completar.click()
+        _procesar_eventos(app)
+        ev_post_ok = next(e for e in servicio_agenda.listar_eventos(ambito="personal") if e.id == id_ev_hover)
+        _asegurar(ev_post_ok.completado is True, "boton_completar del widget no marcó completado.")
+
+        # Validar diálogo de posposición (+1 hora, Mañana, reasignación)
+        dlg_pos = DialogoPosponerActividad(
+            titulo_actividad="Actividad Hover Widget",
+            fecha_actual=hoy,
+            hora_inicio="11:00",
+            hora_fin="11:30",
+            permite_hora=True,
+            gestor_temas=gestor_temas,
+        )
+        dlg_pos.aplicar_mas_una_hora()
+        dlg_pos.aplicar_atajo_dias(1)
+        dlg_pos._confirmar()
+        f_res, hi_res, hf_res = dlg_pos.resultado_reasignacion()
+        _asegurar(
+            f_res == manana_iso and hi_res == "12:00" and hf_res == "12:30",
+            f"DialogoPosponerActividad arrojó resultado inesperado: {(f_res, hi_res, hf_res)}",
+        )
+        servicio_agenda.posponer_evento(id_ev_hover, f_res, hi_res, hf_res)
+        _asegurar(
+            any(e.id == id_ev_hover for e in servicio_agenda.obtener_resumen_dia(manana_iso, "personal").eventos),
+            "La actividad pospuesta no apareció en el día siguiente.",
+        )
+        servicio_agenda.eliminar_evento(id_ev_hover)
+
+        # Hover en VentanaEspacioTrabajo -> Asuntos del día (evento y compromiso financiero)
+        id_ev_panel = servicio_agenda.agregar_evento(
+            titulo="Reunión Hover Panel",
+            fecha_inicio=hoy,
+            hora_inicio="15:00",
+            ambito="personal",
+            tipo_registro="tarea",
+        )
+        id_mov_hover = servicio_finanzas.agregar_movimiento(
+            fecha=hoy,
+            tipo="gasto",
+            id_cuenta_origen=id_cuenta_eur,
+            monto="35.00",
+            ambito="personal",
+            estado_pago="pendiente",
+            codigo_moneda="EUR",
+            descripcion="Factura Hover Panel",
+        )
+        ventana.show()
+        ventana.cambiar_a_ambito("personal")
+        ventana.seleccionar_fecha_iso(hoy)
+        ventana._refrescar_panel_horario()
+        _procesar_eventos(app)
+
+        tarjeta_ev = next(
+            (
+                t
+                for t in ventana.contenedor_horario.findChildren(_TarjetaAsuntoDia)
+                if "Reunión Hover Panel" in t.etiqueta_titulo.text()
+            ),
+            None,
+        )
+        _asegurar(tarjeta_ev is not None, "Falta _TarjetaAsuntoDia para 'Reunión Hover Panel'.")
+        _asegurar(not tarjeta_ev.barra_hover.isVisible(), "barra_hover debe iniciar oculta en panel.")
+        QApplication.sendEvent(
+            tarjeta_ev,
+            QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)),
+        )
+        _procesar_eventos(app)
+        _asegurar(tarjeta_ev.barra_hover.isVisible(), "barra_hover no apareció al hacer hover en _TarjetaAsuntoDia.")
+        QApplication.sendEvent(tarjeta_ev, QEvent(QEvent.Type.Leave))
+        _procesar_eventos(app)
+        _asegurar(not tarjeta_ev.barra_hover.isVisible(), "barra_hover no se ocultó al salir de _TarjetaAsuntoDia.")
+
+        tarjeta_comp = next(
+            (
+                t
+                for t in ventana.contenedor_horario.findChildren(_TarjetaCompromisoDia)
+                if any("Factura Hover Panel" in lbl.text() for lbl in t.findChildren(QLabel))
+            ),
+            None,
+        )
+        _asegurar(tarjeta_comp is not None, "Falta _TarjetaCompromisoDia para 'Factura Hover Panel'.")
+        QApplication.sendEvent(
+            tarjeta_comp,
+            QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)),
+        )
+        _procesar_eventos(app)
+        _asegurar(tarjeta_comp.barra_hover.isVisible(), "barra_hover no apareció al hacer hover en _TarjetaCompromisoDia.")
+
+        # Ejecutar eliminar y completar en panel derecho
+        tarjeta_ev.barra_hover.boton_eliminar.click()
+        _procesar_eventos(app)
+        _asegurar(
+            all(e.id != id_ev_panel for e in servicio_agenda.listar_eventos(ambito="personal")),
+            "boton_eliminar del panel derecho no borró la tarea.",
+        )
+        tarjeta_comp_actual = next(
+            (
+                t
+                for t in ventana.contenedor_horario.findChildren(_TarjetaCompromisoDia)
+                if any("Factura Hover Panel" in lbl.text() for lbl in t.findChildren(QLabel))
+            ),
+            None,
+        )
+        _asegurar(tarjeta_comp_actual is not None, "No se encontró nuevamente la tarjeta del compromiso.")
+        tarjeta_comp_actual.barra_hover.boton_completar.click()
+        _procesar_eventos(app)
+        _asegurar(
+            all(c.id_referencia != id_mov_hover for c in servicio_agenda.obtener_resumen_dia(hoy, "personal").compromisos),
+            "boton_completar del panel derecho no liquidó el compromiso pendiente.",
+        )
+        print("OK [10/10]: Acciones rápidas hover (completar, posponer, eliminar) en Widget y Espacio de Trabajo.")
+        print("EXITO TOTAL: 10/10 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

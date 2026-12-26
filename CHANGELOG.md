@@ -1,5 +1,26 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.4] — 2026-12-26
+
+Acciones rápidas al pasar el cursor sobre cualquier actividad agendada o compromiso financiero tanto en el **itinerario del Modo Widget** como en el **panel lateral Asuntos** del **Espacio de Trabajo** (`Linux x86_64`, preservando íntegramente los datos de usuarios existentes).
+
+### Novedades y mejoras
+- **Barra de acciones emergente al pasar el cursor (`BarraAccionesHoverAgenda`):** al situar el puntero sobre cualquier tarea, evento, fecha o compromiso financiero (`Pago fijo`, `Movimiento pendiente`, `Corte de deuda`), aparecen 3 controles compactos:
+  1. **`✓ Listo` / `↺ Reabrir` / `✓ Liquidar`:** marca como completada o reabre la actividad (y liquida directamente movimientos pendientes).
+  2. **`↷ Posponer`:** abre el diálogo compacto **`DialogoPosponerActividad`** con atajos rápidos (`+1 hora`, `Mañana`, `+3 días`, `Próx. semana`), selector de fecha y ajuste de hora (`HH:MM` o `Sin hora`).
+  3. **`✕` (Eliminar):** elimina la actividad de la agenda o descarta la ocurrencia del compromiso en esa fecha sin borrar la categoría recurrente ni la deuda.
+- **Reasignación real y sin duplicados en ambos calendarios (`ServicioAgenda`):** `posponer_evento` conserva la duración multidía y reinicia el aviso (`notificado = 0`), y los compromisos recurrentes pospuestos o completados se persisten bajo `agenda_ajustes_compromisos` en `configuracion_segura`, actualizando al instante indicadores mensuales y resúmenes diarios.
+- **Sincronización bidireccional:** los cambios hechos en el itinerario del widget actualizan inmediatamente el Espacio de Trabajo y viceversa.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.4_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.4-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.4-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.4-py3-none-any.whl` y `fdc_skema-0.1.4.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.3] — 2026-12-26
 
 Corrección de la cotización en moneda base, nuevo diseño compacto de **Resumen Financiero** y visibilidad inmediata del panel lateral **Asuntos** sin maximizar la ventana (`Linux x86_64`, preservando íntegramente los datos de usuarios existentes).

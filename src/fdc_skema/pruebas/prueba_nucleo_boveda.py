@@ -577,7 +577,99 @@ def _bloque_agenda_y_cuaderno(sa: ServicioAgenda, sf: ServicioFinanzas) -> None:
     sa.guardar_nota_cuaderno(hoy_iso, "personal", "Apunte diario", '[{"puntos":[[1,1],[5,5]]}]')
     nota = sa.obtener_nota_cuaderno(hoy_iso, "personal")
     _asegurar(nota["texto"] == "Apunte diario" and "puntos" in nota["trazos_json"], "Cuaderno no persistió.")
-    print("OK [7/9]: agenda (tarea/evento/fecha), cruces financieros, alertas y cuaderno validados.")
+
+    # Validación de posponer_evento (duración multidía, cambio de hora y reinicio de notificado)
+    manana = hoy + timedelta(days=1)
+    id_multi = sa.agregar_evento(
+        "Viaje trabajo",
+        hoy_iso,
+        hora_inicio="08:00",
+        fecha_fin=manana.isoformat(),
+        hora_fin="18:00",
+        ambito="personal",
+        tipo_registro="evento",
+    )
+    sa.marcar_evento_notificado(id_multi)
+    destino_ev = hoy + timedelta(days=3)
+    sa.posponer_evento(id_multi, destino_ev, nueva_hora_inicio="10:30", nueva_hora_fin="20:30")
+    ev_pospuesto = next(e for e in sa.listar_eventos(ambito="personal") if e.id == id_multi)
+    _asegurar(
+        ev_pospuesto.fecha_inicio == destino_ev.isoformat()
+        and ev_pospuesto.fecha_fin == (destino_ev + timedelta(days=1)).isoformat()
+        and ev_pospuesto.hora_inicio == "10:30"
+        and ev_pospuesto.hora_fin == "20:30"
+        and ev_pospuesto.notificado is False,
+        f"posponer_evento no actualizó correctamente fecha/duración/hora/notificado: {ev_pospuesto}",
+    )
+    sa.eliminar_evento(id_multi)
+
+    # Validación de acciones sobre compromisos financieros (pago_fijo, corte_deuda y movimiento_pendiente)
+    res_hoy_antes = sa.obtener_resumen_dia(hoy_iso, ambito="personal")
+    comp_fijo = next(c for c in res_hoy_antes.compromisos if c.origen == "pago_fijo" and "Internet hogar" in c.concepto)
+    fecha_destino_comp = (hoy + timedelta(days=2)).isoformat()
+    sa.posponer_compromiso_dia(comp_fijo, fecha_destino_comp, fecha_actual=hoy_iso)
+    _asegurar(
+        all(c.clave_ocurrencia != comp_fijo.clave_ocurrencia for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos),
+        "El pago fijo pospuesto no desapareció de su fecha original.",
+    )
+    res_destino_comp = sa.obtener_resumen_dia(fecha_destino_comp, ambito="personal")
+    comp_fijo_mov = next((c for c in res_destino_comp.compromisos if c.clave_ocurrencia == comp_fijo.clave_ocurrencia), None)
+    _asegurar(comp_fijo_mov is not None, "El pago fijo pospuesto no apareció en su nueva fecha.")
+    if (hoy + timedelta(days=2)).month == hoy.month:
+        ind_dest = sa.obtener_indicadores_mes(hoy.year, hoy.month, "personal").get((hoy + timedelta(days=2)).day)
+        _asegurar(ind_dest is not None and (ind_dest.total_pendientes + ind_dest.total_vencidos) >= 1, "El indicador mensual no reflejó el pago fijo pospuesto.")
+    sa.completar_compromiso_dia(comp_fijo_mov, fecha_destino_comp)
+    _asegurar(
+        all(c.clave_ocurrencia != comp_fijo.clave_ocurrencia for c in sa.obtener_resumen_dia(fecha_destino_comp, ambito="personal").compromisos),
+        "El pago fijo marcado como completado siguió proyectándose.",
+    )
+
+    comp_deuda = next(c for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos if c.origen == "corte_deuda")
+    sa.eliminar_compromiso_dia(comp_deuda, fecha_actual=hoy_iso)
+    _asegurar(
+        all(c.clave_ocurrencia != comp_deuda.clave_ocurrencia for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos),
+        "El corte de deuda eliminado de la agenda siguió proyectándose.",
+    )
+
+    id_cta_pend = int(sf.listar_cuentas(ambito="personal")[0]["id"])
+    id_mov_pend = sf.agregar_movimiento(
+        fecha=hoy_iso,
+        tipo="gasto",
+        id_cuenta_origen=id_cta_pend,
+        monto="25.00",
+        ambito="personal",
+        estado_pago="pendiente",
+        codigo_moneda="USD",
+        descripcion="Recibo prueba hover",
+    )
+    comp_mov = next(c for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos if c.origen == "movimiento_pendiente" and c.id_referencia == id_mov_pend)
+    sa.posponer_compromiso_dia(comp_mov, fecha_destino_comp, fecha_actual=hoy_iso)
+    _asegurar(
+        any(c.id_referencia == id_mov_pend for c in sa.obtener_resumen_dia(fecha_destino_comp, ambito="personal").compromisos),
+        "El movimiento pendiente pospuesto no se movió a la nueva fecha.",
+    )
+    sa.completar_compromiso_dia(comp_mov, fecha_destino_comp)
+    _asegurar(
+        all(c.id_referencia != id_mov_pend for c in sa.obtener_resumen_dia(fecha_destino_comp, ambito="personal").compromisos),
+        "El movimiento pendiente liquidado siguió figurando como pendiente.",
+    )
+    id_mov_pend_b = sf.agregar_movimiento(
+        fecha=hoy_iso,
+        tipo="gasto",
+        id_cuenta_origen=id_cta_pend,
+        monto="12.00",
+        ambito="personal",
+        estado_pago="pendiente",
+        codigo_moneda="USD",
+        descripcion="Recibo eliminar hover",
+    )
+    comp_mov_b = next(c for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos if c.origen == "movimiento_pendiente" and c.id_referencia == id_mov_pend_b)
+    sa.eliminar_compromiso_dia(comp_mov_b, fecha_actual=hoy_iso)
+    _asegurar(
+        all(c.id_referencia != id_mov_pend_b for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos),
+        "El movimiento pendiente eliminado siguió apareciendo.",
+    )
+    print("OK [7/9]: agenda (tarea/evento/fecha), posposición, acciones de compromisos y cuaderno validados.")
 
 
 def _bloque_archivos_y_reportes(base_tmp: Path, gb: GestorBaseDatos, sarch: ServicioArchivos, sa: ServicioAgenda, ids: dict[str, int]) -> None:

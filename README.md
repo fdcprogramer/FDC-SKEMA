@@ -28,7 +28,7 @@ Todos los paquetes incluyen un entorno **Python 3.13 autocontenido** con únicam
 ### 1. Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon (`.deb`)
 
 ```bash
-sudo apt install ./dist/fdc-skema_0.1.3_amd64.deb
+sudo apt install ./dist/fdc-skema_0.1.4_amd64.deb
 ```
 
 Desinstalación limpia (conserva tus datos y bóveda en `~/.local/share/fdc-skema/`):
@@ -40,8 +40,8 @@ sudo apt remove fdc-skema
 ### 2. Cualquier distribución Linux (`.AppImage` universal, sin `libfuse2`)
 
 ```bash
-chmod +x ./dist/FDC-SKEMA-0.1.3-x86_64.AppImage
-./dist/FDC-SKEMA-0.1.3-x86_64.AppImage
+chmod +x ./dist/FDC-SKEMA-0.1.4-x86_64.AppImage
+./dist/FDC-SKEMA-0.1.4-x86_64.AppImage
 ```
 
 > El runtime ELF64 propio monta vía `squashfuse` si está disponible o extrae automáticamente una única vez en caché XDG (`$XDG_CACHE_HOME/fdc-skema/`) usando `unsquashfs`, por lo que funciona en Kubuntu 26.04, Fedora, Arch, openSUSE y entornos sin `libfuse2`.
@@ -49,8 +49,8 @@ chmod +x ./dist/FDC-SKEMA-0.1.3-x86_64.AppImage
 ### 3. Archivo portable (`.tar.gz`)
 
 ```bash
-tar -xzf ./dist/fdc-skema-0.1.3-linux-x86_64.tar.gz
-./fdc-skema-0.1.3-linux-x86_64/fdc-skema
+tar -xzf ./dist/fdc-skema-0.1.4-linux-x86_64.tar.gz
+./fdc-skema-0.1.4-linux-x86_64/fdc-skema
 ```
 
 ### 4. Ejecución desde el código fuente (`uv`)
@@ -81,7 +81,7 @@ El repositorio incluye workflows listos en `.github/workflows/` y un script loca
 Para subir código, etiqueta y paquetes en un solo paso:
 
 ```bash
-./empaquetado/publicar_lanzamiento.sh git@github.com:fdcprogramer/FDC-SKEMA.git v0.1.3
+./empaquetado/publicar_lanzamiento.sh git@github.com:fdcprogramer/FDC-SKEMA.git v0.1.4
 ```
 
 *(Si además defines `GITHUB_TOKEN`, el script sube directamente todos los instaladores de `dist/` al Release mediante la API REST de GitHub.)*
@@ -95,10 +95,10 @@ Para subir código, etiqueta y paquetes en un solo paso:
 ```
 
 Genera en `dist/`:
-- `fdc-skema_0.1.3_amd64.deb`
-- `FDC-SKEMA-0.1.3-x86_64.AppImage`
-- `fdc-skema-0.1.3-linux-x86_64.tar.gz`
-- `fdc_skema-0.1.3-py3-none-any.whl` y `fdc_skema-0.1.3.tar.gz`
+- `fdc-skema_0.1.4_amd64.deb`
+- `FDC-SKEMA-0.1.4-x86_64.AppImage`
+- `fdc-skema-0.1.4-linux-x86_64.tar.gz`
+- `fdc_skema-0.1.4-py3-none-any.whl` y `fdc_skema-0.1.4.tar.gz`
 - `SHA256SUMS.txt`
 
 ---

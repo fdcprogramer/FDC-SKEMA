@@ -35,6 +35,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
+    BarraAccionesHoverAgenda,
+    DialogoPosponerActividad,
+)
 from fdc_skema.interfaz.componentes.identidad_perfil import WidgetIdentidadAmbito
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import BarraVisorTasas
@@ -51,15 +55,74 @@ from fdc_skema.interfaz.vistas.vista_reportes_datos import VistaReportesDatos
 from fdc_skema.interfaz.vistas.vista_tablero import VistaTablero
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
-from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
+from fdc_skema.nucleo.servicio_agenda import (
+    CompromisoFinancieroDia,
+    EventoAgenda,
+    ServicioAgenda,
+)
 from fdc_skema.nucleo.servicio_archivos import ServicioArchivos
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
 
-class _TarjetaAsuntoDia(QFrame):
-    """Tarjeta informativa autoajustable para actividades del día sin recortes horizontales."""
+class _TarjetaCompromisoDia(QFrame):
+    """Tarjeta de compromiso financiero con acciones rápidas al pasar el cursor."""
 
-    def __init__(self, evento, al_alternar_tarea, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        compromiso: CompromisoFinancieroDia,
+        decimales: int,
+        al_completar,
+        al_posponer,
+        al_eliminar,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("tarjetaAsuntoDia")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+
+        diseno = QVBoxLayout(self)
+        diseno.setContentsMargins(7, 5, 7, 5)
+        diseno.setSpacing(2)
+
+        estado = "Vencido" if compromiso.vencido else "Pendiente"
+        monto_txt = formatear_monto_contable(compromiso.monto, decimales)
+        etiqueta = QLabel(
+            f"• {estado}: {compromiso.concepto} ({monto_txt} {compromiso.codigo_moneda})"
+        )
+        etiqueta.setWordWrap(True)
+        diseno.addWidget(etiqueta)
+
+        texto_btn = "✓ Liquidar" if compromiso.origen == "movimiento_pendiente" else "✓ Listo"
+        self.barra_hover = BarraAccionesHoverAgenda(
+            completado=False,
+            texto_completar=texto_btn,
+            parent=self,
+        )
+        self.barra_hover.completar_solicitado.connect(lambda c=compromiso: al_completar(c))
+        self.barra_hover.posponer_solicitado.connect(lambda c=compromiso: al_posponer(c))
+        self.barra_hover.eliminar_solicitado.connect(lambda c=compromiso: al_eliminar(c))
+        diseno.addWidget(self.barra_hover)
+
+    def enterEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(True)
+        super().enterEvent(evento)
+
+    def leaveEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(False)
+        super().leaveEvent(evento)
+
+
+class _TarjetaAsuntoDia(QFrame):
+    """Tarjeta informativa autoajustable para actividades del día con acciones al pasar el cursor."""
+
+    def __init__(
+        self,
+        evento: EventoAgenda,
+        al_alternar_tarea,
+        al_posponer,
+        al_eliminar,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("tarjetaAsuntoDia")
         self.setFrameShape(QFrame.Shape.StyledPanel)
@@ -82,7 +145,8 @@ class _TarjetaAsuntoDia(QFrame):
             fila_sup.addWidget(casilla, 0, Qt.AlignmentFlag.AlignTop)
 
         hora = evento.hora_inicio or "Todo el día"
-        etiqueta_meta = QLabel(f"{hora} · {evento.tipo_registro.capitalize()}")
+        prefijo_ok = "✓ " if evento.completado else ""
+        etiqueta_meta = QLabel(f"{prefijo_ok}{hora} · {evento.tipo_registro.capitalize()}")
         etiqueta_meta.setWordWrap(True)
         etiqueta_meta.setStyleSheet("font-size: 11px; font-weight: 600;")
         fila_sup.addWidget(etiqueta_meta, 1)
@@ -94,7 +158,22 @@ class _TarjetaAsuntoDia(QFrame):
 
         self.etiqueta_titulo = QLabel(evento.titulo)
         self.etiqueta_titulo.setWordWrap(True)
+        if evento.completado:
+            fuente_titulo = self.etiqueta_titulo.font()
+            fuente_titulo.setStrikeOut(True)
+            self.etiqueta_titulo.setFont(fuente_titulo)
         diseno.addWidget(self.etiqueta_titulo)
+
+        self.barra_hover = BarraAccionesHoverAgenda(
+            completado=evento.completado,
+            parent=self,
+        )
+        self.barra_hover.completar_solicitado.connect(
+            lambda id_ev=evento.id, nuevo=not evento.completado: al_alternar_tarea(id_ev, nuevo)
+        )
+        self.barra_hover.posponer_solicitado.connect(lambda ev=evento: al_posponer(ev))
+        self.barra_hover.eliminar_solicitado.connect(lambda id_ev=evento.id: al_eliminar(id_ev))
+        diseno.addWidget(self.barra_hover)
 
         texto_detalle = (
             f"{evento.fecha_inicio} {evento.hora_inicio or '--:--'}"
@@ -108,6 +187,14 @@ class _TarjetaAsuntoDia(QFrame):
         diseno.addWidget(self.etiqueta_detalle)
 
         self.setToolTip(f"{hora} · {evento.tipo_registro.capitalize()}: {evento.titulo}\n{texto_detalle}")
+
+    def enterEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(True)
+        super().enterEvent(evento)
+
+    def leaveEvent(self, evento) -> None:  # noqa: N802
+        self.barra_hover.setVisible(False)
+        super().leaveEvent(evento)
 
     def mousePressEvent(self, evento_raton: QMouseEvent) -> None:  # noqa: N802
         if evento_raton.button() == Qt.MouseButton.LeftButton:
@@ -128,6 +215,7 @@ class VentanaEspacioTrabajo(QWidget):
     cerrado_por_usuario = Signal()
     solicitar_configuracion = Signal()
     solicitar_configuracion_seccion = Signal(str)
+    agenda_modificada = Signal()
 
     def __init__(
         self,
@@ -696,10 +784,84 @@ class VentanaEspacioTrabajo(QWidget):
             if item.widget() is not None:
                 item.widget().deleteLater()
 
+    def _notificar_cambio_agenda_panel(self) -> None:
+        self.refrescar_todo()
+        self.agenda_modificada.emit()
+
     def _alternar_tarea_panel(self, id_evento: int, completado: bool) -> None:
         try:
             self.servicio_agenda.cambiar_estado_evento(id_evento, completado)
+            self._notificar_cambio_agenda_panel()
         except ErrorBovedaBloqueada:
+            return
+
+    def _posponer_evento_panel(self, evento: EventoAgenda) -> None:
+        dialogo = DialogoPosponerActividad(
+            titulo_actividad=evento.titulo,
+            fecha_actual=evento.fecha_inicio,
+            hora_inicio=evento.hora_inicio,
+            hora_fin=evento.hora_fin,
+            permite_hora=True,
+            gestor_temas=self.gestor_temas,
+            parent=self,
+        )
+        if dialogo.exec() != DialogoPosponerActividad.DialogCode.Accepted:
+            return
+        nueva_fecha, nueva_ini, nueva_fin = dialogo.resultado_reasignacion()
+        try:
+            self.servicio_agenda.posponer_evento(
+                evento.id,
+                nueva_fecha,
+                nueva_hora_inicio=nueva_ini,
+                nueva_hora_fin=nueva_fin,
+            )
+            self._notificar_cambio_agenda_panel()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _eliminar_evento_panel(self, id_evento: int) -> None:
+        try:
+            self.servicio_agenda.eliminar_evento(id_evento)
+            self._notificar_cambio_agenda_panel()
+        except ErrorBovedaBloqueada:
+            return
+
+    def _completar_compromiso_panel(self, comp: CompromisoFinancieroDia) -> None:
+        try:
+            self.servicio_agenda.completar_compromiso_dia(comp, self._fecha_actual())
+            self._notificar_cambio_agenda_panel()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _posponer_compromiso_panel(self, comp: CompromisoFinancieroDia) -> None:
+        dialogo = DialogoPosponerActividad(
+            titulo_actividad=comp.concepto,
+            fecha_actual=self._fecha_actual(),
+            permite_hora=False,
+            gestor_temas=self.gestor_temas,
+            parent=self,
+        )
+        if dialogo.exec() != DialogoPosponerActividad.DialogCode.Accepted:
+            return
+        nueva_fecha, _ini, _fin = dialogo.resultado_reasignacion()
+        try:
+            self.servicio_agenda.posponer_compromiso_dia(
+                comp,
+                nueva_fecha,
+                fecha_actual=self._fecha_actual(),
+            )
+            self._notificar_cambio_agenda_panel()
+        except (ValueError, ErrorBovedaBloqueada):
+            return
+
+    def _eliminar_compromiso_panel(self, comp: CompromisoFinancieroDia) -> None:
+        try:
+            self.servicio_agenda.eliminar_compromiso_dia(
+                comp,
+                fecha_actual=self._fecha_actual(),
+            )
+            self._notificar_cambio_agenda_panel()
+        except (ValueError, ErrorBovedaBloqueada):
             return
 
     def _refrescar_panel_horario(self) -> None:
@@ -729,21 +891,22 @@ class VentanaEspacioTrabajo(QWidget):
 
         dec = self.gestor_ajustes.decimales_monto if self.gestor_ajustes is not None else 2
         for comp in resumen.compromisos:
-            estado = "Vencido" if comp.vencido else "Pendiente"
-            tarjeta_comp = QFrame()
-            tarjeta_comp.setObjectName("tarjetaAsuntoDia")
-            tarjeta_comp.setFrameShape(QFrame.Shape.StyledPanel)
-            lay_comp = QVBoxLayout(tarjeta_comp)
-            lay_comp.setContentsMargins(7, 5, 7, 5)
-            lay_comp.setSpacing(2)
-            monto_txt = formatear_monto_contable(comp.monto, dec)
-            etiqueta = QLabel(f"• {estado}: {comp.concepto} ({monto_txt} {comp.codigo_moneda})")
-            etiqueta.setWordWrap(True)
-            lay_comp.addWidget(etiqueta)
+            tarjeta_comp = _TarjetaCompromisoDia(
+                comp,
+                dec,
+                self._completar_compromiso_panel,
+                self._posponer_compromiso_panel,
+                self._eliminar_compromiso_panel,
+            )
             self.diseno_horario.addWidget(tarjeta_comp)
 
         for evento in resumen.eventos:
-            tarjeta = _TarjetaAsuntoDia(evento, self._alternar_tarea_panel)
+            tarjeta = _TarjetaAsuntoDia(
+                evento,
+                self._alternar_tarea_panel,
+                self._posponer_evento_panel,
+                self._eliminar_evento_panel,
+            )
             self.diseno_horario.addWidget(tarjeta)
         self.diseno_horario.addStretch(1)
 

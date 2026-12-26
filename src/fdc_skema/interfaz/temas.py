@@ -471,10 +471,12 @@ QWidget#ventanaEspacioTrabajo,
 QDialog#dialogoConfiguracion,
 QDialog#dialogoDesbloqueo,
 QDialog#dialogoTasasConversor,
+QDialog#dialogoPosponerActividad,
 QWidget#ventanaEspacioTrabajo .QWidget,
 QDialog#dialogoConfiguracion .QWidget,
 QDialog#dialogoDesbloqueo .QWidget,
-QDialog#dialogoTasasConversor .QWidget {{
+QDialog#dialogoTasasConversor .QWidget,
+QDialog#dialogoPosponerActividad .QWidget {{
     background-color: transparent;
 }}
 QWidget#ventanaEspacioTrabajo QSplitter,
@@ -662,6 +664,36 @@ QFrame#tarjetaAsuntoDia {{
 }}
 QFrame#tarjetaAsuntoDia:hover {{
     border-color: {p.acento};
+}}
+QWidget#barraAccionesHoverAgenda {{
+    background-color: transparent;
+}}
+QPushButton#botonHoverCompletar,
+QPushButton#botonHoverPosponer,
+QPushButton#botonHoverEliminar {{
+    padding: 2px 4px;
+    min-height: 18px;
+    font-size: 10px;
+    font-weight: 600;
+    border-radius: 3px;
+    background-color: {fondo_alterno};
+    border: 1px solid {borde_suave};
+    color: {p.texto};
+}}
+QPushButton#botonHoverCompletar:hover {{
+    border-color: {p.exito};
+    color: {p.exito};
+    background-color: {color_rgba(p.exito, 28)};
+}}
+QPushButton#botonHoverPosponer:hover {{
+    border-color: {p.acento};
+    color: {p.acento};
+    background-color: {fondo_hover};
+}}
+QPushButton#botonHoverEliminar:hover {{
+    border-color: {p.peligro};
+    color: {p.peligro};
+    background-color: {color_rgba(p.peligro, 30)};
 }}
 QLineEdit#campoMontoContable {{
     font-weight: 600;
@@ -978,6 +1010,43 @@ QWidget#widgetCalendarioFlotante QPushButton#botonAcordeon:checked,
 QWidget#widgetCalendarioFlotante QPushButton#botonAcordeon:focus {{
     background-color: {fondo_hover};
     border: 1px solid {p.acento};
+}}
+QWidget#widgetCalendarioFlotante QFrame#itemItinerarioHover {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 1px;
+}}
+QWidget#widgetCalendarioFlotante QFrame#itemItinerarioHover:hover {{
+    background-color: {color_rgba(p.base, max(18, min(55, nivel))) if transparencia else p.alterno};
+    border: 1px solid {borde_suave};
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverCompletar,
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverPosponer,
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverEliminar {{
+    padding: 2px 4px;
+    min-height: 18px;
+    font-size: 10px;
+    font-weight: 600;
+    border-radius: 3px;
+    background-color: {fondo_campo};
+    border: 1px solid {borde_suave};
+    color: {p.texto};
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverCompletar:hover {{
+    border: 1px solid {p.exito};
+    color: {p.exito};
+    background-color: {color_rgba(p.exito, 30)};
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverPosponer:hover {{
+    border: 1px solid {p.acento};
+    color: {p.acento};
+    background-color: {fondo_hover};
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonHoverEliminar:hover {{
+    border: 1px solid {p.peligro};
+    color: {p.peligro};
+    background-color: {color_rgba(p.peligro, 32)};
 }}
 QWidget#widgetCalendarioFlotante QPushButton#botonPaneles {{
     background-color: {fondo_panel};

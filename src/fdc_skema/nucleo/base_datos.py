@@ -27,6 +27,7 @@ CLAVE_VERSION_ESQUEMA = "version_esquema"
 VERSION_ESQUEMA_ACTUAL = "3"
 CLAVE_SECRETO_TOTP = "totp_secreto"
 CLAVE_TOTP_HABILITADO = "totp_habilitado"
+CLAVE_AJUSTES_COMPROMISOS = "agenda_ajustes_compromisos"
 PALABRAS_DDL = ("CREATE", "ALTER", "DROP", "VACUUM", "REINDEX")
 
 TABLAS_ESQUEMA = (
@@ -1003,6 +1004,10 @@ class GestorBaseDatos:
                     (CLAVE_MONEDAS_SEMBRADAS,),
                 )
                 self._cargar_monedas_si_vacias(conexion)
+            conexion.execute(
+                "DELETE FROM configuracion_segura WHERE clave = ?;",
+                (CLAVE_AJUSTES_COMPROMISOS,),
+            )
 
         if self._conexion_memoria is None and self.ruta_bd.exists():
             conexion_compacta = sqlite3.connect(self.ruta_bd, timeout=5)
@@ -1097,6 +1102,7 @@ class GestorBaseDatos:
 
 
 __all__ = [
+    "CLAVE_AJUSTES_COMPROMISOS",
     "CLAVE_MONEDAS_SEMBRADAS",
     "CLAVE_SECRETO_TOTP",
     "CLAVE_TOTP_HABILITADO",
