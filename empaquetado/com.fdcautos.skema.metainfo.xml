@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.fdcautos.skema</id>
+  <name>FDC-SKEMA</name>
+  <summary>Agenda diaria, finanzas personales y contabilidad PyME con bóveda cifrada local</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="com.fdcautos">
+    <name>FDC Electronics Software</name>
+  </developer>
+  <url type="homepage">https://github.com/fdcprogramer/FDC-SKEMA</url>
+  <description>
+    <p>
+      FDC-SKEMA es una aplicación de escritorio local, privada y de código abierto desarrollada
+      por FDC Electronics Software bajo licencia GNU GPLv3 para Linux (Wayland y X11).
+    </p>
+    <p>
+      Integra un widget de calendario flotante translúcido con itinerario horario, un espacio
+      de trabajo contable para los ámbitos Personal y Negocio/Empresa, calculadora contable
+      profesional en precisión Decimal exacta, evaluador bancario de capacidad de endeudamiento
+      (DTI y DSCR), monedas 100 % libres, reportes PDF/CSV/ICS y bóveda cifrada con Argon2id,
+      AES-256-GCM y autenticación 2FA TOTP (RFC 6238).
+    </p>
+  </description>
+  <launchable type="desktop-id">com.fdcautos.skema.desktop</launchable>
+  <categories>
+    <category>Office</category>
+    <category>Finance</category>
+    <category>Utility</category>
+  </categories>
+  <provides>
+    <binary>fdc-skema</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-26">
+      <description>
+        <p>Primera versión distribuible para Linux con paquetes .deb, .AppImage y .tar.gz.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,549 @@
+"""Persistencia atómica de ajustes de usuario para FDC-SKEMA."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from fdc_skema.nucleo.rutas_sistema import obtener_ruta_ajustes
+
+TEMAS_VALIDOS = ("sistema", "claro", "oscuro", "alto_contraste", "personalizado")
+ETIQUETAS_AMBITO_VALIDAS = ("solo_personal", "solo_negocio", "personal_negocio")
+FRECUENCIAS_TASA_VALIDAS = ("manual", "15_min", "1_hora", "6_horas", "24_horas")
+
+COLORES_PERSONALIZADOS_BASE: dict[str, str] = {
+    "acento": "#38BDF8",
+    "fondo": "#0B1020",
+    "texto": "#F8FAFC",
+    "panel": "#111827",
+}
+
+VALORES_INICIALES: dict[str, Any] = {
+    "tema": "sistema",
+    "filtro_ambito": "todo",
+    "nombre_hogar": "Mi hogar",
+    "etiqueta_ambito_negocio": "Negocio",
+    "ambitos_activos": "personal_negocio",
+    "modo_oculto": False,
+    "mostrar_bandeja": True,
+    "inicio_automatico": False,
+    "atajo_global_agenda": "Ctrl+Alt+A",
+    "atajo_traer_frente": "Ctrl+Alt+S",
+    "atajo_enviar_fondo": "Ctrl+Alt+F",
+    "atajo_repliegue": "Esc",
+    "itinerario_hora_inicio": 0,
+    "itinerario_hora_fin": 23,
+    "territorio": "",
+    "transparencia_widget": True,
+    "opacidad_widget": 28,
+    "ancho_widget": 420,
+    "ancho_widget_expandido": 780,
+    "alto_widget": 360,
+    "pos_x_widget": None,
+    "pos_y_widget": None,
+    "permiso_internet": False,
+    "url_tasas": "",
+    "frecuencia_tasas": "manual",
+    "url_motor_ia": "",
+    "modelo_ia": "",
+    "permiso_ia_analisis": False,
+    "permiso_ia_agenda": False,
+    "permiso_ia_notificaciones": False,
+    "moneda_personal": "USD",
+    "moneda_negocio": "USD",
+    "impuesto_predeterminado": "16.00",
+    "alerta_inventario_minimo": "5.00",
+    "mes_inicio_ejercicio": 1,
+    "minutos_bloqueo_inactividad": 0,
+    "proporciones_divisores": {},
+    "colores_personalizados": dict(COLORES_PERSONALIZADOS_BASE),
+}
+
+
+def _es_sesion_wayland() -> bool:
+    return os.environ.get("XDG_SESSION_TYPE", "").strip().lower() == "wayland"
+
+
+class GestorAjustes:
+    """Lee y guarda ajustes JSON de forma atómica bajo la ruta XDG del sistema."""
+
+    def __init__(self, ruta_personalizada: Path | None = None) -> None:
+        self.ruta_ajustes: Path = ruta_personalizada or obtener_ruta_ajustes()
+        self._datos: dict[str, Any] = self._cargar_datos()
+
+    def _cargar_datos(self) -> dict[str, Any]:
+        datos: dict[str, Any] = deepcopy(VALORES_INICIALES)
+        if self.ruta_ajustes.exists():
+            try:
+                with self.ruta_ajustes.open("r", encoding="utf-8") as archivo:
+                    leidos = json.load(archivo)
+                if isinstance(leidos, dict):
+                    datos.update(leidos)
+            except (json.JSONDecodeError, OSError):
+                respaldo = self.ruta_ajustes.with_suffix(".json.corrupto")
+                try:
+                    self.ruta_ajustes.replace(respaldo)
+                except OSError:
+                    pass
+
+        colores = dict(COLORES_PERSONALIZADOS_BASE)
+        colores_leidos = datos.get("colores_personalizados")
+        if isinstance(colores_leidos, dict):
+            for clave, valor in colores_leidos.items():
+                if isinstance(clave, str) and isinstance(valor, str) and valor.strip():
+                    colores[clave] = valor.strip()
+        datos["colores_personalizados"] = colores
+
+        divisores_leidos = datos.get("proporciones_divisores")
+        if not isinstance(divisores_leidos, dict):
+            datos["proporciones_divisores"] = {}
+
+        return datos
+
+    def guardar(self) -> None:
+        self.ruta_ajustes.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor, ruta_temporal = tempfile.mkstemp(
+            prefix="ajustes-",
+            suffix=".tmp",
+            dir=str(self.ruta_ajustes.parent),
+        )
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as archivo:
+                json.dump(self._datos, archivo, ensure_ascii=False, indent=2)
+                archivo.write("\n")
+            os.replace(ruta_temporal, self.ruta_ajustes)
+        finally:
+            if os.path.exists(ruta_temporal):
+                try:
+                    os.unlink(ruta_temporal)
+                except OSError:
+                    pass
+
+    def obtener_valor(self, clave: str, por_defecto: Any = None) -> Any:
+        return self._datos.get(clave, por_defecto)
+
+    def guardar_valor(self, clave: str, valor: Any) -> None:
+        if self._datos.get(clave) == valor:
+            return
+        self._datos[clave] = valor
+        self.guardar()
+
+    def guardar_bloque(self, datos: dict[str, Any]) -> None:
+        hubo_cambio = False
+        for clave, valor in datos.items():
+            if self._datos.get(clave) != valor:
+                self._datos[clave] = valor
+                hubo_cambio = True
+        if hubo_cambio:
+            self.guardar()
+
+    @property
+    def tema(self) -> str:
+        valor = str(self._datos.get("tema", "sistema")).strip().lower()
+        return valor if valor in TEMAS_VALIDOS else "sistema"
+
+    @tema.setter
+    def tema(self, nuevo_tema: str) -> None:
+        tema = str(nuevo_tema).strip().lower()
+        self.guardar_valor("tema", tema if tema in TEMAS_VALIDOS else "sistema")
+
+    @property
+    def filtro_ambito(self) -> str:
+        valor = str(self._datos.get("filtro_ambito", "todo")).strip().lower()
+        return valor if valor in ("todo", "personal", "negocio") else "todo"
+
+    @filtro_ambito.setter
+    def filtro_ambito(self, nuevo_ambito: str) -> None:
+        ambito = str(nuevo_ambito).strip().lower()
+        self.guardar_valor("filtro_ambito", ambito if ambito in ("todo", "personal", "negocio") else "todo")
+
+    @property
+    def nombre_hogar(self) -> str:
+        texto = str(self._datos.get("nombre_hogar", "Mi hogar")).strip()
+        return texto or "Mi hogar"
+
+    @nombre_hogar.setter
+    def nombre_hogar(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Mi hogar"
+        self.guardar_valor("nombre_hogar", limpio)
+
+    @property
+    def mostrar_widget_al_iniciar(self) -> bool:
+        return not bool(self._datos.get("modo_oculto", False))
+
+    @mostrar_widget_al_iniciar.setter
+    def mostrar_widget_al_iniciar(self, visible: bool) -> None:
+        self.guardar_valor("modo_oculto", not bool(visible))
+
+    @property
+    def modo_oculto(self) -> bool:
+        return bool(self._datos.get("modo_oculto", False))
+
+    @modo_oculto.setter
+    def modo_oculto(self, valor: bool) -> None:
+        self.guardar_valor("modo_oculto", bool(valor))
+
+    @property
+    def mostrar_bandeja(self) -> bool:
+        return bool(self._datos.get("mostrar_bandeja", True))
+
+    @mostrar_bandeja.setter
+    def mostrar_bandeja(self, valor: bool) -> None:
+        self.guardar_valor("mostrar_bandeja", bool(valor))
+
+    @property
+    def inicio_automatico(self) -> bool:
+        return bool(self._datos.get("inicio_automatico", False))
+
+    @inicio_automatico.setter
+    def inicio_automatico(self, valor: bool) -> None:
+        self.guardar_valor("inicio_automatico", bool(valor))
+
+    @property
+    def ancho_widget(self) -> int:
+        return max(260, int(self._datos.get("ancho_widget", 380) or 380))
+
+    @ancho_widget.setter
+    def ancho_widget(self, valor: int) -> None:
+        self.guardar_valor("ancho_widget", max(260, int(valor)))
+
+    @property
+    def ancho_widget_expandido(self) -> int:
+        return max(self.ancho_widget + 180, int(self._datos.get("ancho_widget_expandido", 740) or 740))
+
+    @ancho_widget_expandido.setter
+    def ancho_widget_expandido(self, valor: int) -> None:
+        self.guardar_valor("ancho_widget_expandido", max(self.ancho_widget + 180, int(valor)))
+
+    @property
+    def alto_widget(self) -> int:
+        return max(240, int(self._datos.get("alto_widget", 360) or 360))
+
+    @alto_widget.setter
+    def alto_widget(self, valor: int) -> None:
+        self.guardar_valor("alto_widget", max(240, int(valor)))
+
+    @property
+    def pos_x_widget(self) -> int | None:
+        valor = self._datos.get("pos_x_widget")
+        return int(valor) if valor is not None else None
+
+    @property
+    def pos_y_widget(self) -> int | None:
+        valor = self._datos.get("pos_y_widget")
+        return int(valor) if valor is not None else None
+
+    def guardar_geometria_widget(self, ancho: int, alto: int, x: int | None, y: int | None) -> None:
+        nuevo_ancho = max(260, int(ancho))
+        nuevo_alto = max(240, int(alto))
+        nueva_x = int(x) if x is not None else None
+        nueva_y = int(y) if y is not None else None
+
+        # Wayland suele reportar (0, 0) para ventanas de nivel superior sin posición real.
+        if _es_sesion_wayland() and nueva_x == 0 and nueva_y == 0:
+            nueva_x = self.pos_x_widget
+            nueva_y = self.pos_y_widget
+
+        if (
+            self._datos.get("ancho_widget") == nuevo_ancho
+            and self._datos.get("alto_widget") == nuevo_alto
+            and self._datos.get("pos_x_widget") == nueva_x
+            and self._datos.get("pos_y_widget") == nueva_y
+        ):
+            return
+
+        self._datos["ancho_widget"] = nuevo_ancho
+        self._datos["alto_widget"] = nuevo_alto
+        self._datos["pos_x_widget"] = nueva_x
+        self._datos["pos_y_widget"] = nueva_y
+        self.guardar()
+
+    @property
+    def transparencia_widget(self) -> bool:
+        return bool(self._datos.get("transparencia_widget", True))
+
+    @transparencia_widget.setter
+    def transparencia_widget(self, valor: bool) -> None:
+        self.guardar_valor("transparencia_widget", bool(valor))
+
+    @property
+    def opacidad_widget(self) -> int:
+        try:
+            valor = int(self._datos.get("opacidad_widget", 28))
+        except (TypeError, ValueError):
+            valor = 28
+        return max(5, min(valor, 100))
+
+    @opacidad_widget.setter
+    def opacidad_widget(self, valor: int) -> None:
+        self.guardar_valor("opacidad_widget", max(5, min(int(valor), 100)))
+
+    @property
+    def atajo_global_agenda(self) -> str:
+        texto = str(self._datos.get("atajo_global_agenda", "Ctrl+Alt+A")).strip()
+        return texto or "Ctrl+Alt+A"
+
+    @atajo_global_agenda.setter
+    def atajo_global_agenda(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Ctrl+Alt+A"
+        self.guardar_valor("atajo_global_agenda", limpio)
+
+    @property
+    def atajo_traer_frente(self) -> str:
+        texto = str(self._datos.get("atajo_traer_frente", "Ctrl+Alt+S")).strip()
+        return texto or "Ctrl+Alt+S"
+
+    @atajo_traer_frente.setter
+    def atajo_traer_frente(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Ctrl+Alt+S"
+        self.guardar_valor("atajo_traer_frente", limpio)
+
+    @property
+    def atajo_enviar_fondo(self) -> str:
+        texto = str(self._datos.get("atajo_enviar_fondo", "Ctrl+Alt+F")).strip()
+        return texto or "Ctrl+Alt+F"
+
+    @atajo_enviar_fondo.setter
+    def atajo_enviar_fondo(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Ctrl+Alt+F"
+        self.guardar_valor("atajo_enviar_fondo", limpio)
+
+    @property
+    def atajo_repliegue(self) -> str:
+        texto = str(self._datos.get("atajo_repliegue", "Esc")).strip()
+        return texto or "Esc"
+
+    @atajo_repliegue.setter
+    def atajo_repliegue(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Esc"
+        self.guardar_valor("atajo_repliegue", limpio)
+
+    @property
+    def rango_itinerario(self) -> tuple[int, int]:
+        try:
+            inicio = int(self._datos.get("itinerario_hora_inicio", 0))
+        except (TypeError, ValueError):
+            inicio = 0
+        try:
+            fin = int(self._datos.get("itinerario_hora_fin", 23))
+        except (TypeError, ValueError):
+            fin = 23
+        inicio = max(0, min(inicio, 23))
+        fin = max(inicio, min(fin, 23))
+        return inicio, fin
+
+    @property
+    def etiqueta_ambito_negocio(self) -> str:
+        texto = str(self._datos.get("etiqueta_ambito_negocio", "Negocio")).strip()
+        return texto if texto in ("Negocio", "Empresa") else "Negocio"
+
+    @etiqueta_ambito_negocio.setter
+    def etiqueta_ambito_negocio(self, valor: str) -> None:
+        texto = str(valor).strip()
+        self.guardar_valor("etiqueta_ambito_negocio", texto if texto in ("Negocio", "Empresa") else "Negocio")
+
+    @property
+    def ambitos_activos(self) -> str:
+        valor = str(self._datos.get("ambitos_activos", "personal_negocio")).strip().lower()
+        return valor if valor in ETIQUETAS_AMBITO_VALIDAS else "personal_negocio"
+
+    @ambitos_activos.setter
+    def ambitos_activos(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor("ambitos_activos", limpio if limpio in ETIQUETAS_AMBITO_VALIDAS else "personal_negocio")
+
+    @property
+    def moneda_personal(self) -> str:
+        return str(self._datos.get("moneda_personal", "USD")).strip().upper()
+
+    @moneda_personal.setter
+    def moneda_personal(self, codigo: str) -> None:
+        self.guardar_valor("moneda_personal", str(codigo).strip().upper())
+
+    @property
+    def moneda_negocio(self) -> str:
+        return str(self._datos.get("moneda_negocio", "USD")).strip().upper()
+
+    @moneda_negocio.setter
+    def moneda_negocio(self, codigo: str) -> None:
+        self.guardar_valor("moneda_negocio", str(codigo).strip().upper())
+
+    @property
+    def impuesto_predeterminado(self) -> str:
+        return str(self._datos.get("impuesto_predeterminado", "16.00")).strip() or "0.00"
+
+    @impuesto_predeterminado.setter
+    def impuesto_predeterminado(self, valor: str) -> None:
+        self.guardar_valor("impuesto_predeterminado", str(valor).strip() or "0.00")
+
+    @property
+    def alerta_inventario_minimo(self) -> str:
+        return str(self._datos.get("alerta_inventario_minimo", "5.00")).strip() or "0.00"
+
+    @alerta_inventario_minimo.setter
+    def alerta_inventario_minimo(self, valor: str) -> None:
+        self.guardar_valor("alerta_inventario_minimo", str(valor).strip() or "0.00")
+
+    @property
+    def mes_inicio_ejercicio(self) -> int:
+        try:
+            valor = int(self._datos.get("mes_inicio_ejercicio", 1))
+        except (TypeError, ValueError):
+            valor = 1
+        return max(1, min(valor, 12))
+
+    @mes_inicio_ejercicio.setter
+    def mes_inicio_ejercicio(self, valor: int) -> None:
+        self.guardar_valor("mes_inicio_ejercicio", max(1, min(int(valor), 12)))
+
+    @property
+    def territorio(self) -> str:
+        return str(self._datos.get("territorio", "")).strip().upper()
+
+    @territorio.setter
+    def territorio(self, valor: str) -> None:
+        self.guardar_valor("territorio", str(valor).strip().upper())
+
+    @property
+    def permiso_internet(self) -> bool:
+        return bool(self._datos.get("permiso_internet", False))
+
+    @permiso_internet.setter
+    def permiso_internet(self, valor: bool) -> None:
+        self.guardar_valor("permiso_internet", bool(valor))
+
+    @property
+    def url_tasas(self) -> str:
+        return str(self._datos.get("url_tasas", "")).strip()
+
+    @url_tasas.setter
+    def url_tasas(self, valor: str) -> None:
+        self.guardar_valor("url_tasas", str(valor).strip())
+
+    @property
+    def frecuencia_tasas(self) -> str:
+        valor = str(self._datos.get("frecuencia_tasas", "manual")).strip().lower()
+        return valor if valor in FRECUENCIAS_TASA_VALIDAS else "manual"
+
+    @frecuencia_tasas.setter
+    def frecuencia_tasas(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor("frecuencia_tasas", limpio if limpio in FRECUENCIAS_TASA_VALIDAS else "manual")
+
+    @property
+    def url_motor_ia(self) -> str:
+        return str(self._datos.get("url_motor_ia", "")).strip()
+
+    @url_motor_ia.setter
+    def url_motor_ia(self, valor: str) -> None:
+        self.guardar_valor("url_motor_ia", str(valor).strip())
+
+    @property
+    def modelo_ia(self) -> str:
+        return str(self._datos.get("modelo_ia", "")).strip()
+
+    @modelo_ia.setter
+    def modelo_ia(self, valor: str) -> None:
+        self.guardar_valor("modelo_ia", str(valor).strip())
+
+    @property
+    def permiso_ia_analisis(self) -> bool:
+        return bool(self._datos.get("permiso_ia_analisis", False))
+
+    @permiso_ia_analisis.setter
+    def permiso_ia_analisis(self, valor: bool) -> None:
+        self.guardar_valor("permiso_ia_analisis", bool(valor))
+
+    @property
+    def permiso_ia_agenda(self) -> bool:
+        return bool(self._datos.get("permiso_ia_agenda", False))
+
+    @permiso_ia_agenda.setter
+    def permiso_ia_agenda(self, valor: bool) -> None:
+        self.guardar_valor("permiso_ia_agenda", bool(valor))
+
+    @property
+    def permiso_ia_notificaciones(self) -> bool:
+        return bool(self._datos.get("permiso_ia_notificaciones", False))
+
+    @permiso_ia_notificaciones.setter
+    def permiso_ia_notificaciones(self, valor: bool) -> None:
+        self.guardar_valor("permiso_ia_notificaciones", bool(valor))
+
+    @property
+    def minutos_bloqueo_inactividad(self) -> int:
+        try:
+            valor = int(self._datos.get("minutos_bloqueo_inactividad", 0))
+        except (TypeError, ValueError):
+            valor = 0
+        return max(0, valor)
+
+    @minutos_bloqueo_inactividad.setter
+    def minutos_bloqueo_inactividad(self, valor: int) -> None:
+        self.guardar_valor("minutos_bloqueo_inactividad", max(0, int(valor)))
+
+    @property
+    def colores_personalizados(self) -> dict[str, str]:
+        colores = dict(COLORES_PERSONALIZADOS_BASE)
+        actuales = self._datos.get("colores_personalizados")
+        if isinstance(actuales, dict):
+            for clave, valor in actuales.items():
+                if isinstance(clave, str) and isinstance(valor, str) and valor.strip():
+                    colores[clave] = valor.strip()
+        return colores
+
+    @colores_personalizados.setter
+    def colores_personalizados(self, nuevos_colores: dict[str, str]) -> None:
+        colores = self.colores_personalizados
+        for clave, valor in nuevos_colores.items():
+            if isinstance(clave, str) and isinstance(valor, str) and valor.strip():
+                colores[clave] = valor.strip()
+        self.guardar_valor("colores_personalizados", colores)
+
+    def obtener_tamanos_divisor(self, nombre: str) -> list[int] | None:
+        divisores = self._datos.get("proporciones_divisores")
+        if not isinstance(divisores, dict):
+            return None
+        valores = divisores.get(nombre)
+        if not isinstance(valores, list) or len(valores) < 2:
+            return None
+        tamanos: list[int] = []
+        for item in valores:
+            try:
+                entero = int(item)
+            except (TypeError, ValueError):
+                return None
+            if entero <= 0:
+                return None
+            tamanos.append(entero)
+        return tamanos
+
+    def guardar_tamanos_divisor(self, nombre: str, tamanos: list[int]) -> None:
+        if len(tamanos) < 2:
+            return
+        limpios = [int(valor) for valor in tamanos]
+        if any(valor <= 0 for valor in limpios):
+            return
+        divisores = self._datos.get("proporciones_divisores")
+        if not isinstance(divisores, dict):
+            divisores = {}
+            self._datos["proporciones_divisores"] = divisores
+        if divisores.get(nombre) == limpios:
+            return
+        divisores[nombre] = limpios
+        self.guardar()
+
+
+__all__ = [
+    "COLORES_PERSONALIZADOS_BASE",
+    "ETIQUETAS_AMBITO_VALIDAS",
+    "FRECUENCIAS_TASA_VALIDAS",
+    "GestorAjustes",
+    "TEMAS_VALIDOS",
+    "VALORES_INICIALES",
+]

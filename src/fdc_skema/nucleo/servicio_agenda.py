@@ -1,0 +1,693 @@
+"""
+Servicio de agenda diaria, cuaderno y cruce de compromisos financieros de FDC-SKEMA.
+
+Centraliza tareas, eventos, fechas/festivos regionales, notas con trazos
+vectoriales, vencimientos de pagos fijos, movimientos pendientes y cortes
+de deudas para el widget flotante y la ventana de espacio de trabajo.
+"""
+
+from __future__ import annotations
+
+import calendar
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from fdc_skema.nucleo.base_datos import GestorBaseDatos, convertir_a_decimal
+from fdc_skema.nucleo.compuerta_red import CompuertaRed, obtener_compuerta_red
+
+TIPOS_REGISTRO_VALIDOS = ("tarea", "evento", "fecha")
+
+
+@dataclass
+class EventoAgenda:
+    """Representa una tarea, evento o fecha conmemorativa/festiva."""
+
+    id: int
+    titulo: str
+    fecha_inicio: str
+    hora_inicio: str
+    fecha_fin: str
+    hora_fin: str
+    ambito: str
+    completado: bool
+    minutos_aviso: int
+    notificado: bool
+    notas: str
+    tipo_registro: str = "evento"
+    es_festivo_regional: bool = False
+    codigo_externo: str | None = None
+
+
+@dataclass
+class CompromisoFinancieroDia:
+    """Representa una cuenta pendiente, recibo fijo o corte de deuda del día."""
+
+    origen: str
+    id_referencia: int
+    concepto: str
+    monto: Decimal
+    codigo_moneda: str
+    ambito: str
+    tipo_flujo: str
+    vencido: bool
+
+
+@dataclass
+class ResumenDia:
+    """Agrupa todo lo que requiere atención en una fecha específica."""
+
+    fecha: str
+    eventos: list[EventoAgenda]
+    compromisos: list[CompromisoFinancieroDia]
+
+
+@dataclass
+class IndicadorDiaMes:
+    """Contadores rápidos para pintar indicadores debajo de cada día del calendario."""
+
+    total_eventos: int = 0
+    total_pendientes: int = 0
+    total_vencidos: int = 0
+    total_tareas: int = 0
+    total_citas: int = 0
+    total_fechas: int = 0
+    tiene_festivo_regional: bool = False
+
+
+def _normalizar_texto_fecha(valor: date | str) -> str:
+    if isinstance(valor, date):
+        return valor.isoformat()
+    limpio = valor.strip()
+    date.fromisoformat(limpio)
+    return limpio
+
+
+def _validar_tipo_registro(tipo_registro: str) -> str:
+    limpio = tipo_registro.strip().lower() or "evento"
+    if limpio not in TIPOS_REGISTRO_VALIDOS:
+        raise ValueError("El tipo de registro debe ser tarea, evento o fecha.")
+    return limpio
+
+
+def _validar_hora(hora: str) -> str:
+    limpia = hora.strip()
+    if not limpia:
+        return ""
+    partes = limpia.split(":")
+    if len(partes) != 2 or not (partes[0].isdigit() and partes[1].isdigit()):
+        raise ValueError(f"Formato de hora inválido (se espera HH:MM): {hora}")
+    hh, mm = int(partes[0]), int(partes[1])
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise ValueError(f"Hora fuera de rango (00:00-23:59): {hora}")
+    return f"{hh:02d}:{mm:02d}"
+
+
+class ServicioAgenda:
+    """Gestiona los registros de agenda, cuaderno diario y alertas financieras."""
+
+    def __init__(self, gestor_bd: GestorBaseDatos) -> None:
+        self.gestor_bd = gestor_bd
+
+    def _obtener_codigo_moneda_principal(self) -> str:
+        principal = self.gestor_bd.obtener_moneda_principal()
+        if principal is not None:
+            return str(principal["codigo"]).strip().upper()
+        return ""
+
+    def agregar_evento(
+        self,
+        titulo: str,
+        fecha_inicio: date | str,
+        hora_inicio: str = "",
+        fecha_fin: date | str = "",
+        hora_fin: str = "",
+        ambito: str = "personal",
+        minutos_aviso: int = 15,
+        notas: str = "",
+        codigo_externo: str | None = None,
+        tipo_registro: str = "evento",
+        es_festivo_regional: bool = False,
+    ) -> int:
+        titulo_limpio = titulo.strip()
+        if not titulo_limpio:
+            raise ValueError("El título del registro no puede estar vacío.")
+
+        tipo_limpio = _validar_tipo_registro(tipo_registro)
+        fecha_ini_txt = _normalizar_texto_fecha(fecha_inicio)
+        fecha_fin_txt = _normalizar_texto_fecha(fecha_fin) if fecha_fin else fecha_ini_txt
+        hora_ini_txt = _validar_hora(hora_inicio)
+        hora_fin_txt = _validar_hora(hora_fin)
+
+        with self.gestor_bd.conectar() as conexion:
+            cursor = conexion.execute(
+                """
+                INSERT INTO eventos_agenda (
+                    titulo, tipo_registro, fecha_inicio, hora_inicio, fecha_fin, hora_fin,
+                    ambito, minutos_aviso, es_festivo_regional, notas, codigo_externo
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    titulo_limpio,
+                    tipo_limpio,
+                    fecha_ini_txt,
+                    hora_ini_txt,
+                    fecha_fin_txt,
+                    hora_fin_txt,
+                    ambito.strip().lower() or "personal",
+                    max(0, int(minutos_aviso)),
+                    1 if es_festivo_regional else 0,
+                    notas.strip(),
+                    codigo_externo,
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def cambiar_estado_evento(self, id_evento: int, completado: bool) -> None:
+        with self.gestor_bd.conectar() as conexion:
+            conexion.execute(
+                "UPDATE eventos_agenda SET completado = ? WHERE id = ?;",
+                (1 if completado else 0, id_evento),
+            )
+
+    def editar_evento(
+        self,
+        id_evento: int,
+        titulo: str,
+        fecha_inicio: date | str,
+        hora_inicio: str = "",
+        fecha_fin: date | str = "",
+        hora_fin: str = "",
+        ambito: str = "personal",
+        minutos_aviso: int = 15,
+        notas: str = "",
+        tipo_registro: str | None = None,
+        es_festivo_regional: bool | None = None,
+    ) -> None:
+        titulo_limpio = titulo.strip()
+        if not titulo_limpio:
+            raise ValueError("El título del registro no puede estar vacío.")
+
+        fecha_ini_txt = _normalizar_texto_fecha(fecha_inicio)
+        fecha_fin_txt = _normalizar_texto_fecha(fecha_fin) if fecha_fin else fecha_ini_txt
+        hora_ini_txt = _validar_hora(hora_inicio)
+        hora_fin_txt = _validar_hora(hora_fin)
+
+        with self.gestor_bd.conectar() as conexion:
+            actual = conexion.execute(
+                "SELECT tipo_registro, es_festivo_regional FROM eventos_agenda WHERE id = ?;",
+                (id_evento,),
+            ).fetchone()
+            if actual is None:
+                raise ValueError("El registro de agenda indicado no existe.")
+            tipo_final = (
+                str(actual["tipo_registro"])
+                if tipo_registro is None
+                else _validar_tipo_registro(tipo_registro)
+            )
+            festivo_final = (
+                int(actual["es_festivo_regional"])
+                if es_festivo_regional is None
+                else (1 if es_festivo_regional else 0)
+            )
+            conexion.execute(
+                """
+                UPDATE eventos_agenda SET
+                    titulo = ?, tipo_registro = ?, fecha_inicio = ?, hora_inicio = ?,
+                    fecha_fin = ?, hora_fin = ?, ambito = ?, minutos_aviso = ?,
+                    es_festivo_regional = ?, notas = ?
+                WHERE id = ?;
+                """,
+                (
+                    titulo_limpio,
+                    tipo_final,
+                    fecha_ini_txt,
+                    hora_ini_txt,
+                    fecha_fin_txt,
+                    hora_fin_txt,
+                    ambito.strip().lower() or "personal",
+                    max(0, int(minutos_aviso)),
+                    festivo_final,
+                    notas.strip(),
+                    id_evento,
+                ),
+            )
+
+    def eliminar_evento(self, id_evento: int) -> None:
+        with self.gestor_bd.conectar() as conexion:
+            conexion.execute("DELETE FROM eventos_agenda WHERE id = ?;", (id_evento,))
+
+    def listar_eventos(
+        self,
+        fecha_desde: date | str | None = None,
+        fecha_hasta: date | str | None = None,
+        ambito: str | None = None,
+        tipo_registro: str | None = None,
+        incluir_festivos: bool = True,
+    ) -> list[EventoAgenda]:
+        condiciones: list[str] = []
+        parametros: list[object] = []
+
+        if fecha_desde is not None:
+            condiciones.append("fecha_inicio >= ?")
+            parametros.append(_normalizar_texto_fecha(fecha_desde))
+        if fecha_hasta is not None:
+            condiciones.append("fecha_inicio <= ?")
+            parametros.append(_normalizar_texto_fecha(fecha_hasta))
+        if ambito:
+            ambito_limpio = ambito.strip().lower()
+            if incluir_festivos:
+                condiciones.append("(ambito = ? OR es_festivo_regional = 1)")
+            else:
+                condiciones.append("ambito = ?")
+            parametros.append(ambito_limpio)
+        if tipo_registro:
+            condiciones.append("tipo_registro = ?")
+            parametros.append(_validar_tipo_registro(tipo_registro))
+
+        sql = "SELECT * FROM eventos_agenda"
+        if condiciones:
+            sql += " WHERE " + " AND ".join(condiciones)
+        sql += " ORDER BY fecha_inicio ASC, CASE WHEN hora_inicio = '' THEN '99:99' ELSE hora_inicio END ASC, id ASC;"
+
+        with self.gestor_bd.conectar() as conexion:
+            filas = conexion.execute(sql, parametros).fetchall()
+        return [self._fila_a_evento(fila) for fila in filas]
+
+    def obtener_resumen_dia(
+        self,
+        fecha_consulta: date | str,
+        ambito: str | None = None,
+    ) -> ResumenDia:
+        fecha_obj = (
+            fecha_consulta
+            if isinstance(fecha_consulta, date)
+            else date.fromisoformat(fecha_consulta.strip())
+        )
+        fecha_txt = fecha_obj.isoformat()
+        hoy = date.today()
+        ultimo_dia_mes = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
+        prefijo_mes = f"{fecha_obj.year:04d}-{fecha_obj.month:02d}"
+        moneda_principal = self._obtener_codigo_moneda_principal()
+        ambito_limpio = ambito.strip().lower() if ambito else None
+
+        eventos: list[EventoAgenda] = []
+        compromisos: list[CompromisoFinancieroDia] = []
+
+        with self.gestor_bd.conectar() as conexion:
+            sql_ev = """
+                SELECT id, titulo, tipo_registro, fecha_inicio, hora_inicio, fecha_fin,
+                       hora_fin, ambito, completado, minutos_aviso, notificado,
+                       es_festivo_regional, notas, codigo_externo
+                FROM eventos_agenda
+                WHERE fecha_inicio = ?
+            """
+            params_ev: list[object] = [fecha_txt]
+            if ambito_limpio:
+                sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
+                params_ev.append(ambito_limpio)
+            sql_ev += " ORDER BY CASE WHEN hora_inicio = '' THEN '99:99' ELSE hora_inicio END ASC, id ASC;"
+            eventos = [
+                self._fila_a_evento(fila)
+                for fila in conexion.execute(sql_ev, params_ev).fetchall()
+            ]
+
+            sql_mov = """
+                SELECT m.id, m.tipo, m.ambito, m.monto, m.monto_abonado,
+                       m.codigo_moneda, m.descripcion,
+                       COALESCE(c.nombre, 'Sin categoría') AS nombre_categoria
+                FROM movimientos m
+                LEFT JOIN categorias c ON c.id = m.id_categoria
+                WHERE m.fecha = ? AND m.estado_pago = 'pendiente'
+            """
+            params_mov: list[object] = [fecha_txt]
+            if ambito_limpio:
+                sql_mov += " AND m.ambito = ?"
+                params_mov.append(ambito_limpio)
+            sql_mov += " ORDER BY m.id ASC;"
+            for fila in conexion.execute(sql_mov, params_mov).fetchall():
+                concepto = str(fila["descripcion"] or "").strip() or str(fila["nombre_categoria"])
+                restante = max(
+                    Decimal("0.00"),
+                    convertir_a_decimal(fila["monto"]) - convertir_a_decimal(fila["monto_abonado"]),
+                )
+                compromisos.append(
+                    CompromisoFinancieroDia(
+                        origen="movimiento_pendiente",
+                        id_referencia=int(fila["id"]),
+                        concepto=concepto,
+                        monto=restante,
+                        codigo_moneda=str(fila["codigo_moneda"]),
+                        ambito=str(fila["ambito"]),
+                        tipo_flujo=str(fila["tipo"]),
+                        vencido=fecha_obj < hoy,
+                    )
+                )
+
+            condicion_dia = (
+                "c.dia_vencimiento >= ?"
+                if fecha_obj.day == ultimo_dia_mes
+                else "c.dia_vencimiento = ?"
+            )
+            sql_fijos = f"""
+                SELECT c.id, c.nombre, c.flujo, c.ambito, c.presupuesto_mensual
+                FROM categorias c
+                WHERE c.dia_vencimiento IS NOT NULL
+                  AND {condicion_dia}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM movimientos m
+                      WHERE m.id_categoria = c.id
+                        AND m.estado_pago = 'pagado'
+                        AND substr(m.fecha, 1, 7) = ?
+                  )
+            """
+            params_fijos: list[object] = [fecha_obj.day, prefijo_mes]
+            if ambito_limpio:
+                sql_fijos += " AND c.ambito = ?"
+                params_fijos.append(ambito_limpio)
+            sql_fijos += " ORDER BY c.id ASC;"
+            for fila in conexion.execute(sql_fijos, params_fijos).fetchall():
+                compromisos.append(
+                    CompromisoFinancieroDia(
+                        origen="pago_fijo",
+                        id_referencia=int(fila["id"]),
+                        concepto=f"Pago fijo: {fila['nombre']}",
+                        monto=convertir_a_decimal(fila["presupuesto_mensual"]),
+                        codigo_moneda=moneda_principal,
+                        ambito=str(fila["ambito"]),
+                        tipo_flujo=str(fila["flujo"]),
+                        vencido=fecha_obj < hoy,
+                    )
+                )
+
+            condicion_corte = (
+                "dia_corte >= ?" if fecha_obj.day == ultimo_dia_mes else "dia_corte = ?"
+            )
+            sql_deudas = f"""
+                SELECT id, nombre, ambito, saldo_pendiente, pago_minimo_mensual, codigo_moneda
+                FROM deudas
+                WHERE dia_corte IS NOT NULL
+                  AND {condicion_corte}
+            """
+            params_deudas: list[object] = [fecha_obj.day]
+            if ambito_limpio:
+                sql_deudas += " AND ambito = ?"
+                params_deudas.append(ambito_limpio)
+            sql_deudas += " ORDER BY id ASC;"
+            for fila in conexion.execute(sql_deudas, params_deudas).fetchall():
+                if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
+                    continue
+                compromisos.append(
+                    CompromisoFinancieroDia(
+                        origen="corte_deuda",
+                        id_referencia=int(fila["id"]),
+                        concepto=f"Corte de deuda: {fila['nombre']}",
+                        monto=convertir_a_decimal(fila["pago_minimo_mensual"]),
+                        codigo_moneda=str(fila["codigo_moneda"]),
+                        ambito=str(fila["ambito"]),
+                        tipo_flujo="gasto",
+                        vencido=fecha_obj < hoy,
+                    )
+                )
+
+        return ResumenDia(fecha=fecha_txt, eventos=eventos, compromisos=compromisos)
+
+    def obtener_indicadores_mes(
+        self,
+        anio: int,
+        mes: int,
+        ambito: str | None = None,
+    ) -> dict[int, IndicadorDiaMes]:
+        ultimo_dia = calendar.monthrange(anio, mes)[1]
+        inicio_mes = date(anio, mes, 1).isoformat()
+        fin_mes = date(anio, mes, ultimo_dia).isoformat()
+        prefijo_mes = f"{anio:04d}-{mes:02d}"
+        hoy = date.today()
+        ambito_limpio = ambito.strip().lower() if ambito else None
+
+        indicadores: dict[int, IndicadorDiaMes] = {}
+
+        def obtener_casilla(dia_num: int) -> IndicadorDiaMes:
+            return indicadores.setdefault(dia_num, IndicadorDiaMes())
+
+        with self.gestor_bd.conectar() as conexion:
+            sql_ev = """
+                SELECT fecha_inicio, tipo_registro, completado, es_festivo_regional
+                FROM eventos_agenda
+                WHERE fecha_inicio BETWEEN ? AND ?
+            """
+            params_ev: list[object] = [inicio_mes, fin_mes]
+            if ambito_limpio:
+                sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
+                params_ev.append(ambito_limpio)
+            for fila in conexion.execute(sql_ev, params_ev).fetchall():
+                dia_num = int(str(fila["fecha_inicio"])[8:10])
+                casilla = obtener_casilla(dia_num)
+                tipo = str(fila["tipo_registro"] or "evento")
+                es_festivo = bool(fila["es_festivo_regional"])
+                if es_festivo:
+                    casilla.tiene_festivo_regional = True
+                if not bool(fila["completado"]):
+                    casilla.total_eventos += 1
+                    if tipo == "tarea":
+                        casilla.total_tareas += 1
+                    elif tipo == "fecha":
+                        casilla.total_fechas += 1
+                    else:
+                        casilla.total_citas += 1
+
+            sql_pend = """
+                SELECT fecha
+                FROM movimientos
+                WHERE fecha BETWEEN ? AND ? AND estado_pago = 'pendiente'
+            """
+            params_pend: list[object] = [inicio_mes, fin_mes]
+            if ambito_limpio:
+                sql_pend += " AND ambito = ?"
+                params_pend.append(ambito_limpio)
+            for fila in conexion.execute(sql_pend, params_pend).fetchall():
+                dia_num = int(str(fila["fecha"])[8:10])
+                casilla = obtener_casilla(dia_num)
+                if date(anio, mes, dia_num) < hoy:
+                    casilla.total_vencidos += 1
+                else:
+                    casilla.total_pendientes += 1
+
+            sql_fijos = """
+                SELECT c.dia_vencimiento
+                FROM categorias c
+                WHERE c.dia_vencimiento IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM movimientos m
+                      WHERE m.id_categoria = c.id
+                        AND m.estado_pago = 'pagado'
+                        AND substr(m.fecha, 1, 7) = ?
+                  )
+            """
+            params_fijos: list[object] = [prefijo_mes]
+            if ambito_limpio:
+                sql_fijos += " AND c.ambito = ?"
+                params_fijos.append(ambito_limpio)
+            for fila in conexion.execute(sql_fijos, params_fijos).fetchall():
+                dia_ajustado = min(max(int(fila["dia_vencimiento"]), 1), ultimo_dia)
+                casilla = obtener_casilla(dia_ajustado)
+                if date(anio, mes, dia_ajustado) < hoy:
+                    casilla.total_vencidos += 1
+                else:
+                    casilla.total_pendientes += 1
+
+            sql_deudas = """
+                SELECT dia_corte, saldo_pendiente
+                FROM deudas
+                WHERE dia_corte IS NOT NULL
+            """
+            params_deudas: list[object] = []
+            if ambito_limpio:
+                sql_deudas += " AND ambito = ?"
+                params_deudas.append(ambito_limpio)
+            for fila in conexion.execute(sql_deudas, params_deudas).fetchall():
+                if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
+                    continue
+                dia_ajustado = min(max(int(fila["dia_corte"]), 1), ultimo_dia)
+                casilla = obtener_casilla(dia_ajustado)
+                if date(anio, mes, dia_ajustado) < hoy:
+                    casilla.total_vencidos += 1
+                else:
+                    casilla.total_pendientes += 1
+
+        return indicadores
+
+    def obtener_alertas_pendientes(
+        self,
+        momento_actual: datetime | None = None,
+    ) -> list[EventoAgenda]:
+        ahora = momento_actual or datetime.now()
+        fecha_hoy = ahora.date().isoformat()
+        por_notificar: list[EventoAgenda] = []
+
+        with self.gestor_bd.conectar() as conexion:
+            filas = conexion.execute(
+                """
+                SELECT id, titulo, tipo_registro, fecha_inicio, hora_inicio, fecha_fin,
+                       hora_fin, ambito, completado, minutos_aviso, notificado,
+                       es_festivo_regional, notas, codigo_externo
+                FROM eventos_agenda
+                WHERE fecha_inicio = ?
+                  AND hora_inicio != ''
+                  AND completado = 0
+                  AND notificado = 0;
+                """,
+                (fecha_hoy,),
+            ).fetchall()
+
+        for fila in filas:
+            partes = str(fila["hora_inicio"]).split(":")
+            if len(partes) == 2 and partes[0].isdigit() and partes[1].isdigit():
+                hora_num, minuto_num = int(partes[0]), int(partes[1])
+                if 0 <= hora_num <= 23 and 0 <= minuto_num <= 59:
+                    instante_cita = ahora.replace(
+                        hour=hora_num, minute=minuto_num, second=0, microsecond=0
+                    )
+                    instante_aviso = instante_cita - timedelta(minutes=int(fila["minutos_aviso"]))
+                    if ahora >= instante_aviso:
+                        por_notificar.append(self._fila_a_evento(fila))
+
+        return por_notificar
+
+    def marcar_evento_notificado(self, id_evento: int) -> None:
+        with self.gestor_bd.conectar() as conexion:
+            conexion.execute(
+                "UPDATE eventos_agenda SET notificado = 1 WHERE id = ?;",
+                (id_evento,),
+            )
+
+    # ------------------------------------------------------------------
+    # Cuaderno diario (texto + trazos vectoriales JSON)
+    # ------------------------------------------------------------------
+    def obtener_nota_cuaderno(self, fecha: date | str, ambito: str) -> dict[str, str]:
+        fecha_txt = _normalizar_texto_fecha(fecha)
+        ambito_limpio = ambito.strip().lower() or "personal"
+        with self.gestor_bd.conectar() as conexion:
+            fila = conexion.execute(
+                """
+                SELECT texto, trazos_json, fecha_actualizacion
+                FROM notas_cuaderno
+                WHERE fecha = ? AND ambito = ?;
+                """,
+                (fecha_txt, ambito_limpio),
+            ).fetchone()
+        if fila is None:
+            return {
+                "fecha": fecha_txt,
+                "ambito": ambito_limpio,
+                "texto": "",
+                "trazos_json": "[]",
+                "fecha_actualizacion": "",
+            }
+        return {
+            "fecha": fecha_txt,
+            "ambito": ambito_limpio,
+            "texto": str(fila["texto"]),
+            "trazos_json": str(fila["trazos_json"]),
+            "fecha_actualizacion": str(fila["fecha_actualizacion"]),
+        }
+
+    def guardar_nota_cuaderno(
+        self,
+        fecha: date | str,
+        ambito: str,
+        texto: str,
+        trazos_json: str = "[]",
+    ) -> None:
+        fecha_txt = _normalizar_texto_fecha(fecha)
+        ambito_limpio = ambito.strip().lower() or "personal"
+        marca_tiempo = datetime.now().isoformat(timespec="seconds")
+        with self.gestor_bd.conectar() as conexion:
+            conexion.execute(
+                """
+                INSERT INTO notas_cuaderno (fecha, ambito, texto, trazos_json, fecha_actualizacion)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(fecha, ambito) DO UPDATE SET
+                    texto = excluded.texto,
+                    trazos_json = excluded.trazos_json,
+                    fecha_actualizacion = excluded.fecha_actualizacion;
+                """,
+                (fecha_txt, ambito_limpio, texto, trazos_json or "[]", marca_tiempo),
+            )
+
+    # ------------------------------------------------------------------
+    # Sincronización regional de festivos (requiere CompuertaRed abierta)
+    # ------------------------------------------------------------------
+    def sincronizar_festivos_regionales(
+        self,
+        anio: int,
+        codigo_pais: str,
+        compuerta_red: CompuertaRed | None = None,
+    ) -> int:
+        compuerta = compuerta_red or obtener_compuerta_red()
+        festivos = compuerta.obtener_festivos_regionales(anio, codigo_pais)
+        if not festivos:
+            return 0
+
+        sincronizados = 0
+        with self.gestor_bd.conectar() as conexion:
+            for item in festivos:
+                fecha = item["fecha"]
+                titulo = item["titulo"]
+                nombre_oficial = item.get("nombre_oficial", "")
+                pais = item.get("pais", codigo_pais.strip().upper())
+                codigo_ext = item["codigo_externo"]
+                notas = f"Festivo regional ({pais})"
+                if nombre_oficial and nombre_oficial != titulo:
+                    notas += f" · {nombre_oficial}"
+                conexion.execute(
+                    """
+                    INSERT INTO eventos_agenda (
+                        titulo, tipo_registro, fecha_inicio, hora_inicio,
+                        fecha_fin, hora_fin, ambito, completado, minutos_aviso,
+                        notificado, es_festivo_regional, notas, codigo_externo
+                    )
+                    VALUES (?, 'fecha', ?, '', ?, '', 'personal', 0, 0, 1, 1, ?, ?)
+                    ON CONFLICT(codigo_externo) DO UPDATE SET
+                        titulo = excluded.titulo,
+                        fecha_inicio = excluded.fecha_inicio,
+                        fecha_fin = excluded.fecha_fin,
+                        es_festivo_regional = 1,
+                        notas = excluded.notas;
+                    """,
+                    (titulo, fecha, fecha, notas, codigo_ext),
+                )
+                sincronizados += 1
+        return sincronizados
+
+    @staticmethod
+    def _fila_a_evento(fila: sqlite3.Row) -> EventoAgenda:
+        columnas = set(fila.keys())
+        return EventoAgenda(
+            id=int(fila["id"]),
+            titulo=str(fila["titulo"]),
+            fecha_inicio=str(fila["fecha_inicio"]),
+            hora_inicio=str(fila["hora_inicio"]),
+            fecha_fin=str(fila["fecha_fin"]),
+            hora_fin=str(fila["hora_fin"]),
+            ambito=str(fila["ambito"]),
+            completado=bool(fila["completado"]),
+            minutos_aviso=int(fila["minutos_aviso"]),
+            notificado=bool(fila["notificado"]),
+            notas=str(fila["notas"]),
+            tipo_registro=str(fila["tipo_registro"]) if "tipo_registro" in columnas else "evento",
+            es_festivo_regional=bool(fila["es_festivo_regional"]) if "es_festivo_regional" in columnas else False,
+            codigo_externo=str(fila["codigo_externo"]) if "codigo_externo" in columnas and fila["codigo_externo"] else None,
+        )
+
+
+__all__ = [
+    "CompromisoFinancieroDia",
+    "EventoAgenda",
+    "IndicadorDiaMes",
+    "ResumenDia",
+    "ServicioAgenda",
+    "TIPOS_REGISTRO_VALIDOS",
+]

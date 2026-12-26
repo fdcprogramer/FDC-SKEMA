@@ -1,0 +1,685 @@
+"""Batería integral hermética de pruebas de núcleo, bóveda cifrada y servicios en /tmp."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import threading
+import urllib.parse
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from PySide6.QtGui import QGuiApplication
+
+from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
+from fdc_skema.nucleo.base_datos import (
+    ErrorBovedaBloqueada,
+    GestorBaseDatos,
+    convertir_a_decimal,
+    convertir_tasa_decimal,
+    formatear_tasa_moneda,
+)
+from fdc_skema.nucleo.compuerta_red import (
+    CompuertaRed,
+    ErrorRedBloqueada,
+    detectar_territorio_sistema,
+)
+from fdc_skema.nucleo.gestor_atajos import (
+    COMANDO_ALTERNAR_AGENDA,
+    COMANDO_BLOQUEAR_BOVEDA,
+    COMANDO_PLEGAR_AGENDA,
+    GestorAtajos,
+)
+from fdc_skema.nucleo.rutas_sistema import (
+    IDENTIFICADOR_DESKTOP,
+    obtener_directorio_configuracion,
+    obtener_directorio_datos,
+    obtener_ruta_socket_ipc,
+)
+from fdc_skema.nucleo.seguridad_boveda import (
+    InvalidTag,
+    PaqueteCifrado,
+    construir_uri_totp,
+    descifrar_bytes,
+    endurecer_proceso_linux,
+    generar_codigo_totp,
+    generar_qr_totp_en_memoria,
+    generar_secreto_totp,
+    verificar_codigo_totp,
+)
+from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
+from fdc_skema.nucleo.servicio_archivos import ServicioArchivos
+from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
+from fdc_skema.nucleo.servicio_ia import (
+    ConfiguracionIA,
+    ErrorEsquemaIA,
+    ErrorPermisoIA,
+    ServicioIA,
+)
+
+
+def _asegurar(condicion: bool, mensaje: str) -> None:
+    if not condicion:
+        raise AssertionError(mensaje)
+
+
+def _iniciar_servidor_local_pruebas(
+    cuerpos_recibidos: list[dict[str, object]],
+    anio_festivo: int,
+) -> tuple[http.server.ThreadingHTTPServer, threading.Thread, str]:
+    class ManejadorLocal(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _responder_json(self, carga: object, codigo: int = 200) -> None:
+            crudo = json.dumps(carga, ensure_ascii=False).encode("utf-8")
+            self.send_response(codigo)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(crudo)))
+            self.end_headers()
+            self.wfile.write(crudo)
+
+        def do_GET(self) -> None:
+            ruta = urllib.parse.urlparse(self.path).path
+            if ruta == "/tasas":
+                self._responder_json({"rates": {"EUR": 0.9, "VES": 40}})
+                return
+            if ruta == f"/PublicHolidays/{anio_festivo}/VE":
+                self._responder_json(
+                    [
+                        {
+                            "date": f"{anio_festivo:04d}-07-05",
+                            "localName": "Día de la Independencia",
+                            "name": "Independence Day",
+                        }
+                    ]
+                )
+                return
+            self._responder_json({"error": "no encontrado"}, codigo=404)
+
+        def do_POST(self) -> None:
+            longitud = int(self.headers.get("Content-Length", "0") or 0)
+            texto = self.rfile.read(longitud).decode("utf-8") if longitud > 0 else "{}"
+            carga = json.loads(texto)
+            cuerpos_recibidos.append({"ruta": self.path, "carga": carga})
+            if self.path == "/ia/analisis":
+                self._responder_json(
+                    {"choices": [{"message": {"content": "Flujo positivo controlado."}}]}
+                )
+                return
+            if self.path == "/ia/agenda":
+                contenido_json = json.dumps(
+                    {
+                        "acciones": [
+                            {
+                                "accion": "crear",
+                                "tipo_registro": "tarea",
+                                "titulo": "Conciliar cierre IA",
+                                "fecha_inicio": date.today().isoformat(),
+                                "hora_inicio": "11:15",
+                                "hora_fin": "",
+                                "minutos_aviso": 10,
+                                "notas": "Creada por prueba local",
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+                self._responder_json({"message": {"content": contenido_json}})
+                return
+            self._responder_json({"error": "ruta desconocida"}, codigo=404)
+
+    servidor = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ManejadorLocal)
+    puerto = servidor.server_address[1]
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    return servidor, hilo, f"http://127.0.0.1:{puerto}"
+
+
+def _bloque_auditoria_estatica() -> None:
+    raiz_nucleo = Path(__file__).resolve().parents[1] / "nucleo"
+    archivos = sorted(raiz_nucleo.glob("*.py"))
+    _asegurar(len(archivos) >= 10, "Faltan módulos en src/fdc_skema/nucleo/.")
+    for ruta in archivos:
+        texto = ruta.read_text(encoding="utf-8")
+        _asegurar(
+            not re.search(r"CAST\([^)]*AS\s+REAL\)", texto, re.IGNORECASE),
+            f"CAST(... AS REAL) prohibido detectado en {ruta.name}.",
+        )
+        _asegurar("float(" not in texto, f"Uso de float() detectado en {ruta.name}.")
+        _asegurar("TODO" not in texto and "FIXME" not in texto, f"Marcador pendiente en {ruta.name}.")
+        _asegurar(
+            "NotImplementedError" not in texto,
+            f"NotImplementedError detectado en {ruta.name}.",
+        )
+    print("OK [1/9]: auditoría estática de nucleo/ limpia (sin float, CAST AS REAL ni marcadores).")
+
+
+def _bloque_rutas_y_ajustes(base_tmp: Path) -> GestorAjustes:
+    endurecer_proceso_linux()
+    dir_datos = obtener_directorio_datos()
+    dir_config = obtener_directorio_configuracion()
+    _asegurar(dir_datos.is_relative_to(base_tmp), "XDG_DATA_HOME no redirigido a /tmp.")
+    _asegurar(dir_config.is_relative_to(base_tmp), "XDG_CONFIG_HOME no redirigido a /tmp.")
+    _asegurar(stat.S_IMODE(dir_datos.stat().st_mode) == 0o700, "Directorio de datos sin permisos 0700.")
+    _asegurar(stat.S_IMODE(dir_config.stat().st_mode) == 0o700, "Directorio de config sin permisos 0700.")
+    _asegurar(IDENTIFICADOR_DESKTOP == "com.fdcautos.skema", "Identificador .desktop incorrecto.")
+
+    ruta_ajustes = dir_config / "ajustes.json"
+    ruta_ajustes.write_text("{json_corrupto", encoding="utf-8")
+    ajustes = GestorAjustes(ruta_ajustes)
+    _asegurar(ruta_ajustes.with_suffix(".json.corrupto").exists(), "No respaldó ajustes corruptos.")
+    ajustes.guardar_tamanos_divisor("principal", [680, 320])
+    _asegurar(stat.S_IMODE(ruta_ajustes.stat().st_mode) == 0o600, "ajustes.json sin permisos 0600.")
+    ajustes_re = GestorAjustes(ruta_ajustes)
+    _asegurar(ajustes_re.obtener_tamanos_divisor("principal") == [680, 320], "Divisores no persistieron.")
+
+    os.environ["XDG_SESSION_TYPE"] = "wayland"
+    ajustes.guardar_geometria_widget(420, 360, 150, 90)
+    ajustes.guardar_geometria_widget(420, 360, 0, 0)
+    _asegurar(
+        ajustes.pos_x_widget == 150 and ajustes.pos_y_widget == 90,
+        "Wayland sobrescribió la posición guardada con (0, 0).",
+    )
+    ajustes.moneda_personal = "clp"
+    _asegurar(ajustes.moneda_personal == "CLP", "Moneda libre en ajustes no se normalizó.")
+    ajustes.moneda_personal = "USD"
+    print("OK [2/9]: proceso endurecido, rutas XDG 0700 y GestorAjustes atómico 0600.")
+    return ajustes
+
+
+def _bloque_boveda_anti_wal(base_tmp: Path) -> tuple[GestorBaseDatos, str]:
+    ruta_bd = base_tmp / "principal.sqlite3"
+    gestor_bd = GestorBaseDatos(ruta_bd)
+    ruta_boveda = gestor_bd.ruta_boveda
+    _asegurar(ruta_boveda == base_tmp / "principal.boveda", "ruta_boveda no derivada de ruta_personalizada.")
+    gestor_bd.inicializar_esquema()
+
+    conexion_wal = sqlite3.connect(ruta_bd)
+    try:
+        conexion_wal.execute("PRAGMA journal_mode=WAL;")
+        conexion_wal.execute("CREATE TABLE IF NOT EXISTS prueba_wal (id INTEGER PRIMARY KEY, nota TEXT);")
+        conexion_wal.execute("INSERT INTO prueba_wal (nota) VALUES ('ok');")
+        conexion_wal.commit()
+    finally:
+        conexion_wal.close()
+
+    ruta_wal = ruta_bd.with_name(f"{ruta_bd.name}-wal")
+    ruta_shm = ruta_bd.with_name(f"{ruta_bd.name}-shm")
+    contrasena_1 = "Clave-Segura-123"
+    gestor_bd.migrar_a_boveda(contrasena_1)
+    _asegurar(ruta_boveda.exists(), "La bóveda cifrada no fue creada.")
+    _asegurar(stat.S_IMODE(ruta_boveda.stat().st_mode) == 0o600, "Bóveda sin permisos 0600.")
+    _asegurar(not ruta_bd.exists() and not ruta_wal.exists() and not ruta_shm.exists(), "Quedaron archivos planos.")
+
+    bytes_descifrados = descifrar_bytes(contrasena_1, ruta_boveda.read_bytes())
+    _asegurar(bytes_descifrados[18] == 1 and bytes_descifrados[19] == 1, "Encabezado SQLite descifrado en WAL.")
+
+    gestor_bd.desbloquear_boveda(contrasena_1)
+    id_conn = id(gestor_bd._conexion_memoria)
+    with gestor_bd.conectar() as conexion:
+        conexion.execute("CREATE TABLE IF NOT EXISTS prueba_deserialize (clave TEXT PRIMARY KEY, valor TEXT);")
+        conexion.execute(
+            "INSERT INTO prueba_deserialize (clave, valor) VALUES ('auto', 'persistido');"
+        )
+        conexion.close()
+    _asegurar(id(gestor_bd._conexion_memoria) == id_conn, "close() destruyó _conexion_memoria.")
+
+    gestor_bd.bloquear_boveda()
+    _asegurar(gestor_bd._conexion_memoria is None, "_conexion_memoria no quedó en None al bloquear.")
+    try:
+        gestor_bd.conectar()
+        raise AssertionError("Debió lanzar ErrorBovedaBloqueada al acceder bloqueado.")
+    except ErrorBovedaBloqueada:
+        pass
+    _asegurar(not ruta_bd.exists(), "conectar() bloqueado creó una base plana.")
+
+    try:
+        PaqueteCifrado.desde_bytes(b"x" * 43)
+        raise AssertionError("PaqueteCifrado aceptó menos de 44 bytes.")
+    except ValueError:
+        pass
+    try:
+        gestor_bd.desbloquear_boveda("contrasena-incorrecta")
+        raise AssertionError("Se esperaba InvalidTag con contraseña incorrecta.")
+    except InvalidTag:
+        pass
+
+    gestor_bd.desbloquear_boveda(contrasena_1)
+    with gestor_bd.conectar() as conexion:
+        fila = conexion.execute("SELECT valor FROM prueba_deserialize WHERE clave = 'auto';").fetchone()
+    _asegurar(fila is not None and fila["valor"] == "persistido", "Auto-persistencia en bóveda falló.")
+
+    contrasena_2 = "Clave-Rotada-456!"
+    gestor_bd.cambiar_contrasena_boveda(contrasena_1, contrasena_2)
+    gestor_bd.bloquear_boveda()
+    try:
+        gestor_bd.desbloquear_boveda(contrasena_1)
+        raise AssertionError("La contraseña anterior no debió abrir la bóveda rotada.")
+    except InvalidTag:
+        pass
+    gestor_bd.desbloquear_boveda(contrasena_2)
+
+    id_conn_caliente = id(gestor_bd._conexion_memoria)
+    ruta_respaldo = base_tmp / "caliente.sqlite3"
+    gestor_bd.respaldar_a_archivo(ruta_respaldo)
+    datos_respaldo = ruta_respaldo.read_bytes()
+    _asegurar(datos_respaldo[18] == 1 and datos_respaldo[19] == 1, "Respaldo no está en modo DELETE.")
+    gestor_bd.guardar_configuracion_segura("marca_caliente", "modificada")
+    gestor_bd.restaurar_desde_archivo(ruta_respaldo)
+    _asegurar(id(gestor_bd._conexion_memoria) == id_conn_caliente, "Restauración cerró _conexion_memoria.")
+    _asegurar(gestor_bd.obtener_configuracion_segura("marca_caliente") == "", "Restauración en caliente falló.")
+
+    print("OK [3/9]: anti-WAL, bóveda Argon2id+AESGCM, rotación y respaldo/restauración en caliente.")
+    return gestor_bd, contrasena_2
+
+
+def _bloque_totp(gestor_bd: GestorBaseDatos) -> None:
+    app = QGuiApplication.instance() or QGuiApplication([])
+    secreto = generar_secreto_totp()
+    instante = 1700000000
+    codigo = generar_codigo_totp(secreto, instante=instante)
+    _asegurar(codigo.isdigit() and len(codigo) == 6, "Código TOTP inválido.")
+    _asegurar(verificar_codigo_totp(secreto, codigo, instante=instante), "TOTP exacto rechazado.")
+    _asegurar(
+        verificar_codigo_totp(secreto, generar_codigo_totp(secreto, instante=instante - 30), instante=instante, ventana=1),
+        "TOTP en ventana -1 rechazado.",
+    )
+    _asegurar(
+        verificar_codigo_totp(secreto, generar_codigo_totp(secreto, instante=instante + 30), instante=instante, ventana=1),
+        "TOTP en ventana +1 rechazado.",
+    )
+    _asegurar(
+        not verificar_codigo_totp(secreto, generar_codigo_totp(secreto, instante=instante + 120), instante=instante, ventana=1),
+        "TOTP fuera de ventana fue aceptado.",
+    )
+    uri = construir_uri_totp(secreto, cuenta="usuario prueba", emisor="FDC-SKEMA")
+    _asegurar("usuario%20prueba" in uri, "URI TOTP sin codificación URL correcta.")
+    qr = generar_qr_totp_en_memoria(uri)
+    _asegurar(not qr.isNull(), "No se pudo generar QR TOTP PNG en memoria.")
+    app.processEvents()
+
+    gestor_bd.activar_totp(secreto)
+    _asegurar(gestor_bd.totp_habilitado() and gestor_bd.obtener_secreto_totp() == secreto, "Fallo activar_totp.")
+    gestor_bd.desactivar_totp()
+    _asegurar(not gestor_bd.totp_habilitado() and gestor_bd.obtener_secreto_totp() == "", "Fallo desactivar_totp.")
+    print("OK [4/9]: 2FA TOTP RFC 6238, ventana ±1 y QR PNG en memoria validados.")
+
+
+def _bloque_monedas_libres(base_tmp: Path, sf: ServicioFinanzas) -> None:
+    sf.agregar_moneda("EUR", "Euro", "€", "1.10", es_principal=False)
+    sf.agregar_moneda("CLP", "Peso chileno", "CL$", "0.001", es_principal=False)
+    sf.agregar_moneda("ORO", "Gramo de oro", "gAu", "85.00", es_principal=False)
+    _asegurar({"USD", "VES", "USDT", "EUR", "CLP", "ORO"} <= {str(m["codigo"]) for m in sf.listar_monedas()}, "Faltan monedas libres.")
+    sf.eliminar_moneda("ORO")
+    _asegurar("ORO" not in {str(m["codigo"]) for m in sf.listar_monedas()}, "No eliminó moneda libre sin uso.")
+    _asegurar(sf.convertir_a_moneda_principal("10.00", "EUR") == Decimal("11.00"), "Conversión EUR->USD incorrecta.")
+
+    ruta_vacia = base_tmp / "sin_monedas.sqlite3"
+    gb_vacia = GestorBaseDatos(ruta_vacia)
+    gb_vacia.crear_boveda_nueva("Clave-Monedas-0!")
+    with gb_vacia.conectar() as conexion:
+        conexion.execute("DELETE FROM monedas;")
+    gb_vacia.bloquear_boveda()
+    gb_vacia.desbloquear_boveda("Clave-Monedas-0!")
+    with gb_vacia.conectar() as conexion:
+        total = int(conexion.execute("SELECT COUNT(*) FROM monedas;").fetchone()[0])
+    _asegurar(total == 0, f"Se resembraron monedas tras borrarlas manualmente: {total}.")
+    gb_vacia.bloquear_boveda()
+    print("OK [5/9]: monedas 100 % libres y bloqueo de resiembra tras borrado validados.")
+
+
+def _bloque_finanzas_decimal(sf: ServicioFinanzas) -> dict[str, int]:
+    hoy = date.today()
+    hoy_iso = hoy.isoformat()
+    _asegurar(convertir_a_decimal("1.250,50") == Decimal("1250.50"), "Parseo 1.250,50 falló.")
+    _asegurar(convertir_a_decimal("1,250.50") == Decimal("1250.50"), "Parseo 1,250.50 falló.")
+    _asegurar(convertir_tasa_decimal("36,5123456") == Decimal("36.512346"), "Tasa decimal falló.")
+    _asegurar(formatear_tasa_moneda("1") == "1.00", "Formato tasa mínimo 2 decimales falló.")
+
+    id_caja = sf.agregar_cuenta("Caja USD", "efectivo", "personal", "USD", "100.00")
+    id_banco = sf.agregar_cuenta("Banco USD", "banco", "personal", "USD", "50.00")
+    id_neg_usd = sf.agregar_cuenta("Negocio USD", "banco", "negocio", "USD", "200.00")
+    id_neg_ves = sf.agregar_cuenta("Negocio VES", "banco", "negocio", "VES", "0.00")
+
+    try:
+        sf.eliminar_moneda("VES")
+        raise AssertionError("Permitió borrar VES en uso por cuenta.")
+    except ValueError:
+        pass
+
+    id_cat_ing = sf.agregar_categoria("Ventas", "ingreso", "personal", "operativo", "0.00")
+    id_cat_gas_nec = sf.agregar_categoria("Hogar", "gasto", "personal", "necesidad", "200.00", dia_vencimiento=hoy.day)
+    id_cat_gas_des = sf.agregar_categoria("Ocio", "gasto", "personal", "deseo", "100.00")
+    id_cat_neg_v = sf.agregar_categoria("Facturación", "ingreso", "negocio", "operativo", "0.00")
+    id_cat_neg_g = sf.agregar_categoria("Insumos", "gasto", "negocio", "operativo", "300.00")
+    id_prod = sf.agregar_articulo("Producto X", "producto", "PX-1", "10.00", "2.00", "5.00", "12.00", "USD", ambito="personal")
+    id_mat = sf.agregar_articulo("Tornillo M6", "material", "TM-6", "4.00", "5.00", "1.00", "2.00", "USD", ambito="negocio")
+    id_contacto = sf.agregar_contacto("Proveedor Secreto SA", "proveedor", ambito="negocio")
+
+    m_ing = sf.agregar_movimiento(
+        hoy_iso, "ingreso", id_caja, "25.10", ambito="personal",
+        id_categoria=id_cat_ing, id_articulo_inventario=id_prod, cantidad="2.00", codigo_moneda="USD",
+    )
+    sf.agregar_movimiento(
+        hoy_iso, "gasto", id_caja, "15.00", ambito="personal",
+        id_categoria=id_cat_gas_nec, id_articulo_inventario=id_prod, cantidad="3.00", codigo_moneda="USD",
+    )
+    m_des = sf.agregar_movimiento(
+        hoy_iso, "gasto", id_caja, "5.05", ambito="personal",
+        id_categoria=id_cat_gas_des, codigo_moneda="USD",
+    )
+    sf.eliminar_movimiento(m_des)
+    sf.agregar_movimiento(
+        hoy_iso, "gasto", id_caja, "5.05", ambito="personal",
+        id_categoria=id_cat_gas_des, codigo_moneda="USD",
+    )
+    _asegurar(m_ing > 0, "No creó movimiento de ingreso.")
+    inv_prod = [a for a in sf.listar_inventario(clase="producto") if int(a["id"]) == id_prod][0]
+    _asegurar(Decimal(str(inv_prod["existencia_actual"])) == Decimal("11.00"), "Ajuste de stock incorrecto.")
+    _asegurar(len(sf.listar_inventario(clase="material", solo_bajo_minimo=True)) == 1, "No detectó material bajo mínimo.")
+
+    sf.transferir(hoy_iso, id_caja, id_banco, "20.00", codigo_moneda="USD", ambito="personal")
+    sf.transferir(hoy_iso, id_neg_usd, id_neg_ves, "10.00", codigo_moneda="USD", tasa_cambio="45.50", ambito="negocio")
+    _asegurar(sf.calcular_saldo_cuenta(id_caja) == Decimal("85.05"), "Saldo Caja USD incorrecto.")
+    _asegurar(sf.calcular_saldo_cuenta(id_banco) == Decimal("70.00"), "Saldo Banco USD incorrecto.")
+    _asegurar(sf.calcular_saldo_cuenta(id_neg_usd) == Decimal("190.00"), "Saldo Negocio USD incorrecto.")
+    _asegurar(sf.calcular_saldo_cuenta(id_neg_ves) == Decimal("455.00"), "Saldo Negocio VES incorrecto.")
+
+    res_per = sf.resumen_mes(hoy.year, hoy.month, "personal")
+    _asegurar(res_per["total_principal"]["ingresos"] == Decimal("25.10"), "Ingresos personales inflados.")
+    _asegurar(res_per["total_principal"]["gastos"] == Decimal("20.05"), "Gastos personales inflados.")
+    _asegurar(res_per["total_principal"]["balance"] == Decimal("5.05"), "Balance personal incorrecto.")
+
+    id_pend = sf.agregar_movimiento(
+        hoy_iso, "ingreso", id_neg_usd, "100.00", ambito="negocio", estado_pago="pendiente",
+        id_categoria=id_cat_neg_v, id_contacto=id_contacto, id_articulo_inventario=id_mat,
+        cantidad="2.00", porcentaje_impuesto="16.00", codigo_moneda="USD", referencia="FAC-900",
+    )
+    ab1 = sf.registrar_abono_pendiente(id_pend, "30.00", hoy_iso)
+    _asegurar(ab1["estado_pago"] == "pendiente" and ab1["saldo_restante"] == Decimal("70.00"), "Abono 1 incorrecto.")
+    ab2 = sf.registrar_abono_pendiente(id_pend, "70.00", hoy_iso)
+    _asegurar(ab2["estado_pago"] == "pagado" and ab2["liquidado"] is True, "Abono 2 no liquidó.")
+    inv_mat = [a for a in sf.listar_inventario(clase="material") if int(a["id"]) == id_mat][0]
+    _asegurar(Decimal(str(inv_mat["existencia_actual"])) == Decimal("2.00"), "Stock de material no ajustó 1 sola vez.")
+
+    sf.agregar_movimiento(
+        hoy_iso, "gasto", id_neg_usd, "50.00", ambito="negocio",
+        id_categoria=id_cat_neg_g, porcentaje_impuesto="16.00", codigo_moneda="USD",
+    )
+    imp = sf.calcular_balance_impuestos(hoy.year, hoy.month, "negocio")
+    _asegurar(imp["impuesto_cobrado"] == Decimal("16.00") and imp["impuesto_pagado"] == Decimal("8.00"), "Impuestos incorrectos.")
+
+    id_meta = sf.agregar_meta("Reserva", "1000.00", (hoy + timedelta(days=90)).isoformat(), id_banco, ambito="personal", monto_acumulado="200.00")
+    prog = sf.calcular_progreso_meta(id_meta)
+    _asegurar(prog["porcentaje"] == Decimal("20.00") and prog["faltante"] == Decimal("800.00"), "Progreso meta incorrecto.")
+
+    id_d1 = sf.agregar_deuda("Tarjeta cara", "1000.00", "24.00", "50.00", ambito="personal", dia_corte=hoy.day, codigo_moneda="USD")
+    sf.agregar_deuda("Crédito bajo", "500.00", "6.00", "50.00", ambito="personal", codigo_moneda="USD")
+    tabla = sf.simular_amortizacion(id_d1, "20.00")
+    _asegurar(len(tabla) > 0 and tabla[-1]["saldo_restante"] == Decimal("0.00"), "Amortización no liquidó deuda.")
+    plan = sf.calcular_plan_deudas(Decimal("100.00"), ambito="personal")
+    _asegurar(plan["avalancha"]["intereses"] < plan["pago_minimo"]["intereses"], "Avalancha no ahorró intereses.")
+    _asegurar(plan["bola_de_nieve"]["meses"] < plan["pago_minimo"]["meses"], "Bola de nieve no redujo plazo.")
+
+    sf.agregar_deuda("Deuda riesgosa", "10000.00", "36.00", "100.00", ambito="negocio", codigo_moneda="USD")
+    plan_neg = sf.calcular_plan_deudas(Decimal("0.00"), ambito="negocio")
+    _asegurar(plan_neg["pago_minimo"]["pago_insuficiente"] is True, "No detectó pago mínimo insuficiente.")
+
+    sf.agregar_elemento_patrimonio("Equipo", "activo", "1500.00", ambito="negocio", codigo_moneda="USD", clase="equipo")
+    consol = sf.calcular_patrimonio_consolidado("negocio")
+    _asegurar(consol["activos_patrimonio"] == Decimal("1500.00"), "Patrimonio consolidado incorrecto.")
+    serie = sf.obtener_serie_mensual(6, ambito="negocio", hasta_anio=hoy.year, hasta_mes=hoy.month)
+    _asegurar(len(serie) == 6, "Serie mensual no tiene 6 meses.")
+    salud = sf.obtener_distribucion_50_30_20(hoy.year, hoy.month, "personal")
+    _asegurar(0 <= salud["puntaje_salud"] <= 100, "Puntaje de salud fuera de rango.")
+    tablero = sf.obtener_resumen_tablero(hoy.year, hoy.month, "negocio")
+    _asegurar(tablero["ingresos"] == Decimal("100.00") and tablero["gastos"] == Decimal("50.00"), "Tablero inconsistente.")
+
+    print("OK [6/9]: contabilidad Decimal, transferencias multimoneda, abonos, impuestos, deudas y tablero.")
+    return {"id_caja": id_caja, "id_neg_usd": id_neg_usd}
+
+
+def _bloque_agenda_y_cuaderno(sa: ServicioAgenda, sf: ServicioFinanzas) -> None:
+    hoy = date.today()
+    hoy_iso = hoy.isoformat()
+    ahora = datetime.now().replace(hour=10, minute=0, second=0, microsecond=0)
+    sf.agregar_categoria("Internet hogar", "gasto", "personal", "necesidad", "45.00", dia_vencimiento=hoy.day)
+    id_t = sa.agregar_evento("Revisar facturas", hoy_iso, "10:10", tipo_registro="tarea", ambito="negocio")
+    sa.agregar_evento("Reunión semanal", hoy_iso, "15:00", hora_fin="16:00", tipo_registro="evento", ambito="negocio")
+    sa.agregar_evento("Fecha patria", hoy_iso, tipo_registro="fecha", ambito="personal", es_festivo_regional=True)
+    sa.editar_evento(id_t, "Revisar facturas urgentes", hoy_iso, "10:10", ambito="negocio", minutos_aviso=15)
+
+    ind = sa.obtener_indicadores_mes(hoy.year, hoy.month, "negocio")[hoy.day]
+    _asegurar(ind.total_tareas == 1 and ind.total_citas == 1 and ind.total_fechas == 1 and ind.tiene_festivo_regional, "Indicadores mensuales erróneos.")
+    res_per = sa.obtener_resumen_dia(hoy_iso, ambito="personal")
+    _asegurar(any(c.origen == "corte_deuda" for c in res_per.compromisos), "Falta corte de deuda en resumen diario.")
+    _asegurar(
+        any(c.origen == "pago_fijo" and "Internet hogar" in c.concepto and c.codigo_moneda == "USD" for c in res_per.compromisos),
+        "Falta pago fijo no pagado en resumen diario.",
+    )
+    _asegurar(
+        all("Hogar" != c.concepto.removeprefix("Pago fijo: ") for c in res_per.compromisos if c.origen == "pago_fijo"),
+        "Un pago fijo ya pagado este mes no debió proyectarse.",
+    )
+
+    alertas = sa.obtener_alertas_pendientes(momento_actual=ahora)
+    _asegurar(any(e.id == id_t for e in alertas), "No detectó alerta próxima.")
+    sa.marcar_evento_notificado(id_t)
+    _asegurar(all(e.id != id_t for e in sa.obtener_alertas_pendientes(momento_actual=ahora)), "Alerta notificada reapareció.")
+
+    sa.guardar_nota_cuaderno(hoy_iso, "personal", "Apunte diario", '[{"puntos":[[1,1],[5,5]]}]')
+    nota = sa.obtener_nota_cuaderno(hoy_iso, "personal")
+    _asegurar(nota["texto"] == "Apunte diario" and "puntos" in nota["trazos_json"], "Cuaderno no persistió.")
+    print("OK [7/9]: agenda (tarea/evento/fecha), cruces financieros, alertas y cuaderno validados.")
+
+
+def _bloque_archivos_y_reportes(base_tmp: Path, gb: GestorBaseDatos, sarch: ServicioArchivos, sa: ServicioAgenda, ids: dict[str, int]) -> None:
+    hoy = date.today()
+    pdf_mov = base_tmp / "movimientos.pdf"
+    pdf_fin = base_tmp / "financiero.pdf"
+    _asegurar(sarch.exportar_movimientos_pdf(pdf_mov, "negocio") >= 2, "PDF movimientos vacío.")
+    sarch.exportar_reporte_financiero_pdf(pdf_fin, hoy.year, hoy.month, "negocio")
+    for ruta in (pdf_mov, pdf_fin):
+        _asegurar(ruta.read_bytes()[:5] == b"%PDF-" and ruta.stat().st_size > 500, f"PDF inválido: {ruta.name}")
+
+    ruta_csv = base_tmp / "movs_punto_coma.csv"
+    sarch.exportar_movimientos_a_csv(ruta_csv, {"ambito": "negocio"})
+    dup = sarch.importar_movimientos_desde_csv(ruta_csv)
+    _asegurar(dup["importados"] == 0 and dup["duplicados"] >= 2, "Deduplicación SHA-256 CSV (;) falló.")
+
+    ruta_csv_coma = base_tmp / "movs_coma.csv"
+    ruta_csv_coma.write_text(f"fecha,tipo,monto,descripcion\n{hoy.isoformat()},gasto,9.99,Té oficina\n", encoding="utf-8")
+    imp1 = sarch.importar_movimientos_csv(ruta_csv_coma, ids["id_neg_usd"])
+    imp2 = sarch.importar_movimientos_csv(ruta_csv_coma, ids["id_neg_usd"])
+    _asegurar(imp1["insertados"] == 1 and imp2["insertados"] == 0 and imp2["omitidos"] == 1, "CSV (,) no deduplicó.")
+
+    ruta_ics = base_tmp / "agenda.ics"
+    exportados = sarch.exportar_agenda_a_ics(ruta_ics)
+    _asegurar(exportados == 3, "Cantidad exportada ICS incorrecta.")
+    contenido_ics = ruta_ics.read_text(encoding="utf-8")
+    _asegurar("X-FDC-TIPO:tarea" in contenido_ics and "VALUE=DATE:" in contenido_ics, "Faltan etiquetas ICS.")
+    dup_ics = sarch.importar_eventos_desde_ics(ruta_ics)
+    _asegurar(dup_ics["importados"] == 0 and dup_ics["duplicados"] == 3, "Deduplicación UID ICS falló.")
+
+    id_conn = id(gb._conexion_memoria)
+    respaldo = base_tmp / "respaldo_servicio.sqlite3"
+    sarch.crear_respaldo_bd(respaldo)
+    sa.agregar_evento("Registro temporal", hoy.isoformat(), ambito="personal")
+    sarch.restaurar_respaldo_bd(respaldo)
+    _asegurar(id(gb._conexion_memoria) == id_conn, "ServicioArchivos cerró _conexion_memoria.")
+    _asegurar(all(e.titulo != "Registro temporal" for e in sa.listar_eventos()), "No restauró respaldo desde ServicioArchivos.")
+    print("OK [8/9]: PDF (QPrinter), CSV (; y , SHA-256), ICS (RFC 5545) y respaldo en caliente validados.")
+
+
+def _bloque_red_ia_e_ipc(
+    base_tmp: Path,
+    gb: GestorBaseDatos,
+    ajustes: GestorAjustes,
+    sf: ServicioFinanzas,
+    sa: ServicioAgenda,
+) -> None:
+    hoy = date.today()
+    cuerpos_ia: list[dict[str, object]] = []
+    servidor, hilo_servidor, url_base = _iniciar_servidor_local_pruebas(cuerpos_ia, hoy.year)
+    try:
+        class CompuertaLocal(CompuertaRed):
+            def obtener_festivos_regionales(
+                self,
+                anio: int,
+                codigo_pais: str,
+                url_base: str = f"{url_base}/PublicHolidays",
+                timeout: float = 10.0,
+            ) -> list[dict[str, str]]:
+                return super().obtener_festivos_regionales(
+                    anio, codigo_pais, url_base=url_base, timeout=timeout
+                )
+
+        compuerta = CompuertaLocal()
+        compuerta.configurar(False, True)
+        try:
+            compuerta.abrir(f"{url_base}/tasas", timeout=1.0)
+            raise AssertionError("Compuerta permitió acceso con permiso apagado.")
+        except ErrorRedBloqueada:
+            pass
+        compuerta.configurar(True, True)
+        try:
+            compuerta.abrir("file:///etc/passwd", timeout=1.0)
+            raise AssertionError("Compuerta permitió esquema file://.")
+        except ValueError:
+            pass
+
+        tasas = compuerta.obtener_tasas_remotas(f"{url_base}/tasas", timeout=2.0)
+        _asegurar(tasas["VES"] == Decimal("40.000000"), "Lectura remota de tasas incorrecta.")
+        actualizadas = sf.actualizar_tasas_monedas(tasas, tasas_relativas_a_principal=True)
+        _asegurar(actualizadas >= 2, "No actualizó tasas de monedas.")
+        festivos_sync = sa.sincronizar_festivos_regionales(hoy.year, "VE", compuerta_red=compuerta)
+        _asegurar(festivos_sync == 1, "No sincronizó festivo regional local.")
+        _asegurar(isinstance(detectar_territorio_sistema(), str), "Territorio inválido.")
+
+        sia = ServicioIA(compuerta)
+        ConfiguracionIA.guardar_clave_api_en_boveda(gb, "clave-api-boveda-999")
+        cfg = ConfiguracionIA.desde_entorno(ajustes, gb)
+        _asegurar(cfg.clave_api == "clave-api-boveda-999", "No recuperó clave API desde bóveda.")
+        for fn in (
+            lambda: sia.solicitar_analisis_financiero(cfg, sf, hoy.year, hoy.month, "personal", "Hola"),
+            lambda: sia.proponer_acciones_agenda(cfg, "Crear tarea", "personal"),
+            lambda: sia.preparar_notificacion_sistema(cfg, "Aviso", "Detalle"),
+        ):
+            try:
+                fn()
+                raise AssertionError("Interruptor IA apagado no bloqueó la operación.")
+            except ErrorPermisoIA:
+                pass
+
+        cfg.url = f"{url_base}/ia/analisis"
+        cfg.modelo = "modelo-local"
+        cfg.permitir_analisis = True
+        respuesta_ia = sia.solicitar_analisis_financiero(cfg, sf, hoy.year, hoy.month, "personal", "¿Cómo voy?")
+        _asegurar("positivo" in respuesta_ia.lower(), "Respuesta IA de análisis inesperada.")
+        texto_enviado = json.dumps(cuerpos_ia[-1]["carga"], ensure_ascii=False)
+        for prohibido in ("clave-api-boveda-999", "Proveedor Secreto SA", "FAC-900", str(base_tmp)):
+            _asegurar(prohibido not in texto_enviado, f"Fuga hacia IA detectada: {prohibido}")
+
+        cfg.url = f"{url_base}/ia/agenda"
+        cfg.permitir_agenda = True
+        acciones = sia.proponer_acciones_agenda(cfg, "Crea tarea de cierre", "negocio", hoy.isoformat())
+        creados = sia.aplicar_acciones_agenda(cfg, sa, acciones, "negocio")
+        _asegurar(len(creados) == 1, "No aplicó acción validada de agenda IA.")
+        try:
+            sia.validar_acciones_agenda_json(
+                '{"acciones":[{"accion":"crear","sql":"DROP TABLE monedas","titulo":"x","fecha_inicio":"2026-01-01"}]}',
+                "personal",
+            )
+            raise AssertionError("No rechazó payload JSON con clave SQL.")
+        except ErrorEsquemaIA:
+            pass
+
+        cfg.permitir_notificaciones = True
+        aviso = sia.preparar_notificacion_sistema(cfg, "Recordatorio", "Revisar cierre")
+        _asegurar(aviso["titulo"] == "Recordatorio", "Notificación IA inválida.")
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+        hilo_servidor.join(timeout=2)
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    nombre_sock = f"fdc-skema-gate-{os.getpid()}.sock"
+    ruta_sock = obtener_ruta_socket_ipc(nombre_sock)
+    ruta_sock.unlink(missing_ok=True)
+    atajos = GestorAtajos(nombre_servidor=nombre_sock)
+    recibidos: list[str] = []
+    atajos.agenda_solicitada.connect(lambda: recibidos.append(COMANDO_ALTERNAR_AGENDA))
+    atajos.repliegue_solicitado.connect(lambda: recibidos.append(COMANDO_PLEGAR_AGENDA))
+    atajos.bloqueo_solicitado.connect(lambda: recibidos.append(COMANDO_BLOQUEAR_BOVEDA))
+    _asegurar(atajos.iniciar_servidor_ipc(), "No inició servidor IPC.")
+    _asegurar(stat.S_IMODE(ruta_sock.stat().st_mode) == 0o600, "Socket IPC sin permisos 0600.")
+    for comando in (COMANDO_ALTERNAR_AGENDA, COMANDO_PLEGAR_AGENDA, COMANDO_BLOQUEAR_BOVEDA):
+        _asegurar(GestorAtajos.enviar_comando_a_instancia_activa(comando, nombre_sock), f"Falló envío IPC {comando}.")
+        for _ in range(10):
+            app.processEvents()
+    _asegurar(recibidos == [COMANDO_ALTERNAR_AGENDA, COMANDO_PLEGAR_AGENDA, COMANDO_BLOQUEAR_BOVEDA], "Comandos IPC incompletos.")
+    atajos.registrar_atajo_global_portal("Ctrl+Alt+A")
+    ruta_sock.unlink(missing_ok=True)
+    print("OK [9/9]: CompuertaRed (HTTP local), ServicioIA (3 interruptores + esquema) e IPC 0600 validados.")
+
+
+def main() -> None:
+    base_tmp = Path("/tmp/fdc_skema_prueba_nucleo_boveda")
+    if base_tmp.exists():
+        shutil.rmtree(base_tmp)
+    base_tmp.mkdir(parents=True, exist_ok=True)
+
+    entorno_previo = {
+        clave: os.environ.get(clave)
+        for clave in (
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_SESSION_TYPE",
+        )
+    }
+    os.environ["XDG_DATA_HOME"] = str(base_tmp / "datos")
+    os.environ["XDG_CONFIG_HOME"] = str(base_tmp / "config")
+    os.environ["XDG_RUNTIME_DIR"] = str(base_tmp / "runtime")
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = ""
+    (base_tmp / "runtime").mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    gestor_bd: GestorBaseDatos | None = None
+    try:
+        _bloque_auditoria_estatica()
+        ajustes = _bloque_rutas_y_ajustes(base_tmp)
+        gestor_bd, _contrasena = _bloque_boveda_anti_wal(base_tmp)
+        _bloque_totp(gestor_bd)
+        sf = ServicioFinanzas(gestor_bd)
+        sa = ServicioAgenda(gestor_bd)
+        sarch = ServicioArchivos(gestor_bd, sf, sa)
+        _bloque_monedas_libres(base_tmp, sf)
+        ids = _bloque_finanzas_decimal(sf)
+        _bloque_agenda_y_cuaderno(sa, sf)
+        _bloque_archivos_y_reportes(base_tmp, gestor_bd, sarch, sa, ids)
+        _bloque_red_ia_e_ipc(base_tmp, gestor_bd, ajustes, sf, sa)
+        gestor_bd.bloquear_boveda()
+        gestor_bd = None
+        print("OK: compuerta Hito 4 completada al 100 % en /tmp.")
+    finally:
+        if gestor_bd is not None:
+            gestor_bd.bloquear_boveda()
+        for clave, valor in entorno_previo.items():
+            if valor is None:
+                os.environ.pop(clave, None)
+            else:
+                os.environ[clave] = valor
+        if base_tmp.exists():
+            shutil.rmtree(base_tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="fondoSkema" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1020"/>
+      <stop offset="100%" stop-color="#132238"/>
+    </linearGradient>
+    <linearGradient id="acentoSkema" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00D2FF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <!-- Marco principal -->
+  <rect x="16" y="16" width="224" height="224" rx="34" fill="url(#fondoSkema)" stroke="url(#acentoSkema)" stroke-width="8"/>
+  <!-- Cabecera de calendario -->
+  <rect x="24" y="24" width="208" height="50" rx="26" fill="#00D2FF" fill-opacity="0.16"/>
+  <rect x="24" y="54" width="208" height="20" fill="#00D2FF" fill-opacity="0.16"/>
+  <line x1="24" y1="74" x2="232" y2="74" stroke="#00D2FF" stroke-opacity="0.5" stroke-width="3"/>
+  <!-- Anillas superiores -->
+  <rect x="64" y="39" width="16" height="22" rx="6" fill="#00D2FF"/>
+  <rect x="176" y="39" width="16" height="22" rx="6" fill="#00D2FF"/>
+  <!-- Cuadrícula sutil de fondo -->
+  <g stroke="#00D2FF" stroke-opacity="0.10" stroke-width="2">
+    <line x1="88" y1="90" x2="88" y2="216"/>
+    <line x1="168" y1="90" x2="168" y2="216"/>
+    <line x1="40" y1="132" x2="216" y2="132"/>
+    <line x1="40" y1="174" x2="216" y2="174"/>
+  </g>
+  <!-- Monograma FS -->
+  <text x="128" y="176" text-anchor="middle" font-family="Sans Serif, DejaVu Sans, Noto Sans, sans-serif" font-size="94" font-weight="700" letter-spacing="-2" fill="#E2E8F0">FS</text>
+  <!-- Indicadores inferiores de agenda/finanzas -->
+  <circle cx="96" cy="206" r="6" fill="#00D2FF"/>
+  <circle cx="128" cy="206" r="6" fill="#22C55E"/>
+  <circle cx="160" cy="206" r="6" fill="#F59E0B"/>
+</svg>

@@ -1,0 +1,695 @@
+"""Ventana principal de trabajo en 2 zonas maestras con QSplitter persistentes."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from PySide6.QtCore import QCoreApplication, QDate, QEvent, QKeyCombination, QObject, Qt, Signal
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QHideEvent,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QTextCharFormat,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCalendarWidget,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QStackedWidget,
+    QTabBar,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
+from fdc_skema.interfaz.temas import GestorTemas, construir_qpalette, pintar_fondo_ventana
+from fdc_skema.interfaz.widget_calendario import detectar_atajo_ambito_teclado
+from fdc_skema.interfaz.vistas.vista_capacidad_endeudamiento import VistaCapacidadEndeudamiento
+from fdc_skema.interfaz.vistas.vista_cuentas_categorias import VistaCuentasCategorias
+from fdc_skema.interfaz.vistas.vista_movimientos import VistaMovimientos
+from fdc_skema.interfaz.vistas.vista_operaciones import VistaOperaciones
+from fdc_skema.interfaz.vistas.vista_patrimonio_deudas import VistaPatrimonioDeudas
+from fdc_skema.interfaz.vistas.vista_reportes_datos import VistaReportesDatos
+from fdc_skema.interfaz.vistas.vista_tablero import VistaTablero
+from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
+from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada
+from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
+from fdc_skema.nucleo.servicio_archivos import ServicioArchivos
+from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
+
+
+class _TarjetaAsuntoDia(QFrame):
+    """Tarjeta informativa autoajustable para actividades del día sin recortes horizontales."""
+
+    def __init__(self, evento, al_alternar_tarea, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("tarjetaAsuntoDia")
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        diseno = QVBoxLayout(self)
+        diseno.setContentsMargins(7, 5, 7, 5)
+        diseno.setSpacing(3)
+
+        fila_sup = QHBoxLayout()
+        fila_sup.setContentsMargins(0, 0, 0, 0)
+        fila_sup.setSpacing(5)
+        if evento.tipo_registro == "tarea":
+            casilla = QCheckBox()
+            casilla.setChecked(evento.completado)
+            casilla.setToolTip("Marcar tarea como completada")
+            casilla.toggled.connect(
+                lambda estado, id_ev=evento.id: al_alternar_tarea(id_ev, estado)
+            )
+            fila_sup.addWidget(casilla, 0, Qt.AlignmentFlag.AlignTop)
+
+        hora = evento.hora_inicio or "Todo el día"
+        etiqueta_meta = QLabel(f"{hora} · {evento.tipo_registro.capitalize()}")
+        etiqueta_meta.setWordWrap(True)
+        etiqueta_meta.setStyleSheet("font-size: 11px; font-weight: 600;")
+        fila_sup.addWidget(etiqueta_meta, 1)
+
+        self.etiqueta_flecha = QLabel("▾")
+        self.etiqueta_flecha.setStyleSheet("font-size: 11px;")
+        fila_sup.addWidget(self.etiqueta_flecha, 0, Qt.AlignmentFlag.AlignTop)
+        diseno.addLayout(fila_sup)
+
+        self.etiqueta_titulo = QLabel(evento.titulo)
+        self.etiqueta_titulo.setWordWrap(True)
+        diseno.addWidget(self.etiqueta_titulo)
+
+        texto_detalle = (
+            f"{evento.fecha_inicio} {evento.hora_inicio or '--:--'}"
+            f" → {evento.fecha_fin or evento.fecha_inicio} {evento.hora_fin or '--:--'}\n"
+            f"{evento.notas or 'Sin notas'}"
+        )
+        self.etiqueta_detalle = QLabel(texto_detalle)
+        self.etiqueta_detalle.setWordWrap(True)
+        self.etiqueta_detalle.setStyleSheet("font-size: 11px;")
+        self.etiqueta_detalle.setVisible(False)
+        diseno.addWidget(self.etiqueta_detalle)
+
+        self.setToolTip(f"{hora} · {evento.tipo_registro.capitalize()}: {evento.titulo}\n{texto_detalle}")
+
+    def mousePressEvent(self, evento_raton: QMouseEvent) -> None:  # noqa: N802
+        if evento_raton.button() == Qt.MouseButton.LeftButton:
+            mostrar = not self.etiqueta_detalle.isVisible()
+            self.etiqueta_detalle.setVisible(mostrar)
+            self.etiqueta_flecha.setText("▴" if mostrar else "▾")
+            evento_raton.accept()
+            return
+        super().mousePressEvent(evento_raton)
+
+
+class VentanaEspacioTrabajo(QWidget):
+    """Espacio de trabajo contextual: lienzo financiero (izq) + calendario y cuaderno (der)."""
+
+    plegar_solicitado = Signal()
+    frente_solicitado = Signal()
+    fondo_solicitado = Signal()
+    cerrado_por_usuario = Signal()
+
+    def __init__(
+        self,
+        gestor_bd,
+        etiqueta_negocio: str = "Negocio",
+        parent: QWidget | None = None,
+        gestor_ajustes: GestorAjustes | None = None,
+        gestor_temas: GestorTemas | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.gestor_bd = gestor_bd
+        self.gestor_ajustes = gestor_ajustes
+        self.gestor_temas = gestor_temas
+        self.servicio_finanzas = ServicioFinanzas(gestor_bd)
+        self.servicio_agenda = ServicioAgenda(gestor_bd)
+        self.servicio_archivos = ServicioArchivos(
+            gestor_bd,
+            servicio_finanzas=self.servicio_finanzas,
+            servicio_agenda=self.servicio_agenda,
+        )
+        self.ambito_activo = "personal"
+        self.etiqueta_negocio = etiqueta_negocio or "Negocio"
+        self.setObjectName("ventanaEspacioTrabajo")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowTitle("FDC-SKEMA · Espacio de trabajo")
+        self.resize(1280, 780)
+
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(6, 6, 6, 6)
+        self.divisor_principal = QSplitter(Qt.Orientation.Horizontal)
+        self.divisor_principal.setChildrenCollapsible(False)
+        raiz.addWidget(self.divisor_principal)
+
+        # Zona izquierda: navegación superior y vistas contables
+        izquierda = QWidget()
+        diseno_izq = QVBoxLayout(izquierda)
+        diseno_izq.setContentsMargins(0, 0, 4, 0)
+        cabecera = QHBoxLayout()
+        cabecera.setSpacing(6)
+        self.boton_ambito_personal = QPushButton("Personal")
+        self.boton_ambito_personal.setCheckable(True)
+        self.boton_ambito_personal.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.boton_ambito_personal.setToolTip("Cambiar a Personal (Ctrl+Alt+1)")
+        self.boton_ambito_negocio = QPushButton(self.etiqueta_negocio)
+        self.boton_ambito_negocio.setCheckable(True)
+        self.boton_ambito_negocio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.boton_ambito_negocio.setToolTip(f"Cambiar a {self.etiqueta_negocio} (Ctrl+Alt+2)")
+        self.etiqueta_atajos_pestanas = QLabel("Ctrl+1…6")
+        self.etiqueta_atajos_pestanas.setStyleSheet("font-size: 11px;")
+        self.boton_plegar = QPushButton("Replegar (Esc)")
+
+        cabecera.addWidget(self.boton_ambito_personal)
+        cabecera.addWidget(self.boton_ambito_negocio)
+        cabecera.addStretch(1)
+        cabecera.addWidget(self.etiqueta_atajos_pestanas)
+        cabecera.addWidget(self.boton_plegar)
+        diseno_izq.addLayout(cabecera)
+
+        self.barra_pestanas = QTabBar()
+        self.barra_pestanas.setObjectName("barraNavegacionSuperior")
+        self.barra_pestanas.setExpanding(False)
+        self.barra_pestanas.setUsesScrollButtons(True)
+        self.barra_pestanas.setDrawBase(True)
+        diseno_izq.addWidget(self.barra_pestanas)
+
+        self.pila_vistas = QStackedWidget()
+        self.vista_tablero = VistaTablero(
+            self.servicio_finanzas,
+            self.servicio_agenda,
+            self.servicio_archivos,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_movimientos = VistaMovimientos(
+            self.servicio_finanzas,
+            self.servicio_agenda,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_cuentas = VistaCuentasCategorias(
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_operaciones = VistaOperaciones(
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_patrimonio = VistaPatrimonioDeudas(
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_reportes = VistaReportesDatos(
+            self.servicio_agenda,
+            self.servicio_archivos,
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+            gestor_bd=self.gestor_bd,
+        )
+        self.vista_endeudamiento = VistaCapacidadEndeudamiento(
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        for vista in (
+            self.vista_tablero,
+            self.vista_movimientos,
+            self.vista_cuentas,
+            self.vista_operaciones,
+            self.vista_patrimonio,
+            self.vista_reportes,
+            self.vista_endeudamiento,
+        ):
+            self.pila_vistas.addWidget(vista)
+            vista.cambio_registrado.connect(self.refrescar_todo)
+        diseno_izq.addWidget(self.pila_vistas, 1)
+        self.divisor_principal.addWidget(izquierda)
+
+        # Zona derecha: calendario + itinerario (arriba) y cuaderno diario (abajo)
+        self.divisor_derecho = QSplitter(Qt.Orientation.Vertical)
+        self.divisor_derecho.setChildrenCollapsible(False)
+
+        self.divisor_calendario_dia = QSplitter(Qt.Orientation.Horizontal)
+        self.divisor_calendario_dia.setChildrenCollapsible(False)
+        self.calendario_navegador = QCalendarWidget()
+        self.calendario_navegador.setVerticalHeaderFormat(
+            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+        )
+        self.panel_horario = QScrollArea()
+        self.panel_horario.setWidgetResizable(True)
+        self.panel_horario.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.panel_horario.setFrameShape(QFrame.Shape.StyledPanel)
+        self.panel_horario.viewport().setAutoFillBackground(False)
+        self.contenedor_horario = QWidget()
+        self.diseno_horario = QVBoxLayout(self.contenedor_horario)
+        self.diseno_horario.setContentsMargins(6, 6, 6, 6)
+        self.diseno_horario.setSpacing(5)
+        self.panel_horario.setWidget(self.contenedor_horario)
+
+        self.divisor_calendario_dia.addWidget(self.calendario_navegador)
+        self.divisor_calendario_dia.addWidget(self.panel_horario)
+        self._restaurar_divisor(
+            self.divisor_calendario_dia, "espacio_divisor_calendario_dia", [250, 210]
+        )
+
+        self.lienzo = LienzoCuaderno(gestor_ajustes=self.gestor_ajustes)
+        self.divisor_derecho.addWidget(self.divisor_calendario_dia)
+        self.divisor_derecho.addWidget(self.lienzo)
+        self._restaurar_divisor(self.divisor_derecho, "espacio_divisor_derecho", [310, 420])
+
+        self.divisor_principal.addWidget(self.divisor_derecho)
+        self._restaurar_divisor(self.divisor_principal, "espacio_divisor_principal", [890, 380])
+
+        # Conexiones
+        self.boton_ambito_personal.clicked.connect(lambda: self.cambiar_a_ambito("personal"))
+        self.boton_ambito_negocio.clicked.connect(lambda: self.cambiar_a_ambito("negocio"))
+        self.barra_pestanas.currentChanged.connect(self._al_cambiar_pestana)
+        self.boton_plegar.clicked.connect(self._solicitar_repliegue)
+        self.calendario_navegador.selectionChanged.connect(self._al_cambiar_fecha)
+        self.lienzo.guardado_solicitado.connect(self._guardar_hoja)
+
+        self._atajos_pestanas: list[QAction] = []
+        mods_ctrl_num = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier
+        for numero in range(1, 9):
+            accion = QAction(self)
+            tecla_num = getattr(Qt.Key, f"Key_{numero}")
+            accion.setShortcuts(
+                [
+                    QKeySequence(f"Ctrl+{numero}"),
+                    QKeySequence(QKeyCombination(mods_ctrl_num, tecla_num)),
+                ]
+            )
+            accion.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            accion.triggered.connect(lambda _ok=False, idx=numero - 1: self.activar_pestana_por_indice(idx))
+            self.addAction(accion)
+            self._atajos_pestanas.append(accion)
+
+        mods_ca = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        self._atajo_ambito_personal = QAction(self)
+        self._atajo_ambito_personal.setShortcuts(
+            [
+                QKeySequence("Ctrl+Alt+1"),
+                QKeySequence(
+                    QKeyCombination(mods_ca | Qt.KeyboardModifier.KeypadModifier, Qt.Key.Key_1)
+                ),
+            ]
+        )
+        self._atajo_ambito_personal.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_ambito_personal.triggered.connect(lambda: self.cambiar_a_ambito("personal"))
+        self.addAction(self._atajo_ambito_personal)
+
+        self._atajo_ambito_negocio = QAction(self)
+        self._atajo_ambito_negocio.setShortcuts(
+            [
+                QKeySequence("Ctrl+Alt+2"),
+                QKeySequence(
+                    QKeyCombination(mods_ca | Qt.KeyboardModifier.KeypadModifier, Qt.Key.Key_2)
+                ),
+            ]
+        )
+        self._atajo_ambito_negocio.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_ambito_negocio.triggered.connect(lambda: self.cambiar_a_ambito("negocio"))
+        self.addAction(self._atajo_ambito_negocio)
+
+        secuencia_esc = (
+            self.gestor_ajustes.atajo_repliegue if self.gestor_ajustes is not None else "Esc"
+        )
+        self._atajo_escape = QAction(self)
+        self._atajo_escape.setShortcut(QKeySequence(secuencia_esc))
+        self._atajo_escape.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_escape.triggered.connect(self._solicitar_repliegue)
+        self.addAction(self._atajo_escape)
+
+        sec_frente = (
+            self.gestor_ajustes.atajo_traer_frente if self.gestor_ajustes is not None else "Ctrl+Alt+S"
+        )
+        self._atajo_frente = QAction(self)
+        self._atajo_frente.setShortcut(QKeySequence(sec_frente))
+        self._atajo_frente.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_frente.triggered.connect(self.frente_solicitado.emit)
+        self.addAction(self._atajo_frente)
+
+        sec_fondo = (
+            self.gestor_ajustes.atajo_enviar_fondo if self.gestor_ajustes is not None else "Ctrl+Alt+F"
+        )
+        self._atajo_fondo = QAction(self)
+        self._atajo_fondo.setShortcut(QKeySequence(sec_fondo))
+        self._atajo_fondo.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_fondo.triggered.connect(self.fondo_solicitado.emit)
+        self.addAction(self._atajo_fondo)
+
+        if self.gestor_temas is not None:
+            self.gestor_temas.tema_cambiado.connect(self._aplicar_tema_ventana)
+        aplicacion = QApplication.instance()
+        if aplicacion is not None:
+            aplicacion.installEventFilter(self)
+        self._aplicar_tema_ventana()
+        self.actualizar_configuracion()
+        self.cambiar_a_ambito(self.ambito_activo)
+
+    def eventFilter(self, objeto: QObject, evento: QEvent) -> bool:  # noqa: N802
+        if (
+            evento.type() == QEvent.Type.KeyPress
+            and isinstance(evento, QKeyEvent)
+            and isinstance(objeto, QWidget)
+            and objeto.window() is self
+            and self.isVisible()
+        ):
+            ambito = detectar_atajo_ambito_teclado(evento)
+            if ambito is not None:
+                self.cambiar_a_ambito(ambito)
+                return True
+        return super().eventFilter(objeto, evento)
+
+    def _aplicar_tema_ventana(self) -> None:
+        if self.gestor_temas is not None:
+            paleta = self.gestor_temas.paleta_activa()
+            color_atenuado = QColor(paleta.texto_atenuado)
+            color_normal = QColor(paleta.texto)
+            color_fondo_cabecera = QColor(paleta.alterno)
+            qpal = construir_qpalette(paleta)
+            self.calendario_navegador.setPalette(qpal)
+            vista_interna = self.calendario_navegador.findChild(QTableView, "qt_calendar_calendarview")
+            if vista_interna is not None:
+                vista_interna.setPalette(qpal)
+                vista_interna.viewport().setPalette(qpal)
+                vista_interna.update()
+        else:
+            color_atenuado = QColor("#94A3B8")
+            color_normal = QColor("#E2E8F0")
+            color_fondo_cabecera = QColor(0, 0, 0, 0)
+
+        formato_fin_semana = QTextCharFormat()
+        formato_fin_semana.setForeground(color_atenuado)
+        formato_laborable = QTextCharFormat()
+        formato_laborable.setForeground(color_normal)
+        for dia_sem in (
+            Qt.DayOfWeek.Monday,
+            Qt.DayOfWeek.Tuesday,
+            Qt.DayOfWeek.Wednesday,
+            Qt.DayOfWeek.Thursday,
+            Qt.DayOfWeek.Friday,
+        ):
+            self.calendario_navegador.setWeekdayTextFormat(dia_sem, formato_laborable)
+        self.calendario_navegador.setWeekdayTextFormat(Qt.DayOfWeek.Saturday, formato_fin_semana)
+        self.calendario_navegador.setWeekdayTextFormat(Qt.DayOfWeek.Sunday, formato_fin_semana)
+
+        formato_cabecera = QTextCharFormat()
+        formato_cabecera.setForeground(color_atenuado)
+        formato_cabecera.setBackground(color_fondo_cabecera)
+        self.calendario_navegador.setHeaderTextFormat(formato_cabecera)
+        self.calendario_navegador.updateCells()
+        self.update()
+
+    def paintEvent(self, evento) -> None:  # noqa: N802
+        if self.gestor_temas is None:
+            super().paintEvent(evento)
+            return
+        pintar_fondo_ventana(
+            self,
+            self.gestor_temas.paleta_activa(),
+            self.gestor_temas.usa_transparencia(),
+            self.gestor_temas.opacidad_ventana(),
+        )
+
+    def _restaurar_divisor(
+        self,
+        divisor: QSplitter,
+        clave: str,
+        por_defecto: list[int],
+    ) -> None:
+        if self.gestor_ajustes is not None:
+            tamanos = self.gestor_ajustes.obtener_tamanos_divisor(clave)
+            divisor.setSizes(tamanos if tamanos else por_defecto)
+            divisor.splitterMoved.connect(
+                lambda _pos, _idx, c=clave, d=divisor: self.gestor_ajustes.guardar_tamanos_divisor(
+                    c, d.sizes()
+                )
+            )
+        else:
+            divisor.setSizes(por_defecto)
+
+    def _ia_habilitada(self) -> bool:
+        if self.gestor_ajustes is None:
+            return False
+        return bool(
+            self.gestor_ajustes.permiso_ia_analisis
+            or self.gestor_ajustes.permiso_ia_agenda
+            or self.gestor_ajustes.permiso_ia_notificaciones
+        )
+
+    def titulos_pestanas_superiores(self) -> list[str]:
+        return [self.barra_pestanas.tabText(i) for i in range(self.barra_pestanas.count())]
+
+    def pestana_superior_actual(self) -> str:
+        indice = self.barra_pestanas.currentIndex()
+        return self.barra_pestanas.tabText(indice) if indice >= 0 else ""
+
+    def activar_pestana_por_indice(self, indice: int) -> bool:
+        if 0 <= indice < self.barra_pestanas.count():
+            self.barra_pestanas.setCurrentIndex(indice)
+            return True
+        return False
+
+    def _reconstruir_pestanas_superiores(self) -> None:
+        idx_actual = self.barra_pestanas.currentIndex()
+        prev_dato = self.barra_pestanas.tabData(idx_actual) if idx_actual >= 0 else None
+        self.barra_pestanas.blockSignals(True)
+        while self.barra_pestanas.count() > 0:
+            self.barra_pestanas.removeTab(0)
+
+        if self.ambito_activo == "personal":
+            opciones = [
+                ("Resumen Financiero", (0, "")),
+                ("Movimientos", (1, "")),
+                ("Cuentas y Presupuestos", (2, "")),
+                ("Metas, Deudas y Patrimonio", (4, "")),
+                ("Capacidad de Endeudamiento", (6, "")),
+                ("Reportes y Datos", (5, "")),
+            ]
+        else:
+            opciones = [
+                ("Resumen Financiero", (0, "")),
+                ("Movimientos y Operación", (1, "")),
+                ("Cuentas e Impuestos", (2, "")),
+                ("Contactos e Inventario", (3, "")),
+                ("Obligaciones y Patrimonio", (4, "")),
+                ("Capacidad de Endeudamiento", (6, "")),
+                ("Reportes y Datos", (5, "")),
+            ]
+        if self._ia_habilitada():
+            opciones.append(("Asistente IA", (5, "ia")))
+
+        indice_destino = 0
+        for i, (etiqueta, dato) in enumerate(opciones):
+            self.barra_pestanas.addTab(etiqueta)
+            self.barra_pestanas.setTabData(i, dato)
+            self.barra_pestanas.setTabToolTip(i, f"{etiqueta} (Ctrl+{i + 1})")
+            if prev_dato is not None and dato == prev_dato:
+                indice_destino = i
+
+        self.barra_pestanas.setCurrentIndex(indice_destino)
+        self.barra_pestanas.blockSignals(False)
+        self.etiqueta_atajos_pestanas.setText(f"Ctrl+1…{self.barra_pestanas.count()}")
+        self._al_cambiar_pestana(indice_destino)
+
+    def _al_cambiar_pestana(self, indice: int) -> None:
+        dato = self.barra_pestanas.tabData(indice)
+        if not isinstance(dato, tuple) or len(dato) != 2:
+            self.pila_vistas.setCurrentIndex(0)
+            return
+        idx_vista, subpanel = dato
+        self.pila_vistas.setCurrentIndex(int(idx_vista))
+        if int(idx_vista) == 5 and subpanel == "ia":
+            self.vista_reportes.abrir_subpanel_ia()
+
+    def _actualizar_botones_ambito(self) -> None:
+        activos = (
+            self.gestor_ajustes.ambitos_activos
+            if self.gestor_ajustes is not None
+            else "personal_negocio"
+        )
+        self.boton_ambito_negocio.setText(self.etiqueta_negocio)
+        self.boton_ambito_negocio.setToolTip(f"Cambiar a {self.etiqueta_negocio} (Ctrl+Alt+2)")
+        self.boton_ambito_personal.setVisible(activos in ("solo_personal", "personal_negocio"))
+        self.boton_ambito_negocio.setVisible(activos in ("solo_negocio", "personal_negocio"))
+        self.boton_ambito_personal.setChecked(self.ambito_activo == "personal")
+        self.boton_ambito_negocio.setChecked(self.ambito_activo == "negocio")
+
+    def actualizar_configuracion(self) -> None:
+        if self.gestor_ajustes is not None:
+            self.etiqueta_negocio = self.gestor_ajustes.etiqueta_ambito_negocio
+            self._atajo_escape.setShortcut(QKeySequence(self.gestor_ajustes.atajo_repliegue))
+            self._atajo_frente.setShortcut(QKeySequence(self.gestor_ajustes.atajo_traer_frente))
+            self._atajo_fondo.setShortcut(QKeySequence(self.gestor_ajustes.atajo_enviar_fondo))
+            activos = self.gestor_ajustes.ambitos_activos
+            if activos == "solo_personal" and self.ambito_activo != "personal":
+                self.ambito_activo = "personal"
+            elif activos == "solo_negocio" and self.ambito_activo != "negocio":
+                self.ambito_activo = "negocio"
+
+        self._actualizar_botones_ambito()
+        self._reconstruir_pestanas_superiores()
+
+    def cambiar_a_ambito(self, ambito: str) -> bool:
+        destino = "negocio" if ambito == "negocio" else "personal"
+        activos = (
+            self.gestor_ajustes.ambitos_activos
+            if self.gestor_ajustes is not None
+            else "personal_negocio"
+        )
+        if destino == "personal" and activos == "solo_negocio":
+            self._actualizar_botones_ambito()
+            return False
+        if destino == "negocio" and activos == "solo_personal":
+            self._actualizar_botones_ambito()
+            return False
+
+        self.guardar_pendientes()
+        self.ambito_activo = destino
+        self._actualizar_botones_ambito()
+        self._reconstruir_pestanas_superiores()
+        self.refrescar_todo()
+        self._sincronizar_hoja()
+        self._refrescar_panel_horario()
+        return True
+
+    def abrir_en_ambito(self, ambito: str) -> None:
+        self.guardar_pendientes()
+        self.actualizar_configuracion()
+        self.cambiar_a_ambito(ambito)
+        self.barra_pestanas.setCurrentIndex(0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def seleccionar_fecha_iso(self, fecha_iso: str) -> None:
+        fecha_qt = QDate.fromString(fecha_iso[:10], "yyyy-MM-dd")
+        if fecha_qt.isValid():
+            self.calendario_navegador.setSelectedDate(fecha_qt)
+
+    def _al_cambiar_fecha(self) -> None:
+        self.guardar_pendientes()
+        self._sincronizar_hoja()
+        self._refrescar_panel_horario()
+
+    def _fecha_actual(self) -> str:
+        fecha = self.calendario_navegador.selectedDate()
+        return date(fecha.year(), fecha.month(), fecha.day()).isoformat()
+
+    def _sincronizar_hoja(self) -> None:
+        fecha = self._fecha_actual()
+        try:
+            nota = self.servicio_agenda.obtener_nota_cuaderno(fecha, self.ambito_activo)
+            self.lienzo.cargar_hoja(fecha, self.ambito_activo, nota["texto"], nota["trazos_json"])
+        except ErrorBovedaBloqueada:
+            self.lienzo.cargar_hoja(fecha, self.ambito_activo, "", "[]")
+
+    def _guardar_hoja(self, fecha: str, texto: str, trazos_json: str) -> None:
+        try:
+            self.servicio_agenda.guardar_nota_cuaderno(
+                fecha, self.ambito_activo, texto, trazos_json
+            )
+        except ErrorBovedaBloqueada:
+            return
+
+    def guardar_pendientes(self) -> None:
+        self.lienzo.forzar_autoguardado()
+
+    def _solicitar_repliegue(self) -> None:
+        self.guardar_pendientes()
+        self.plegar_solicitado.emit()
+
+    def _limpiar_panel_horario(self) -> None:
+        while self.diseno_horario.count():
+            item = self.diseno_horario.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def _alternar_tarea_panel(self, id_evento: int, completado: bool) -> None:
+        try:
+            self.servicio_agenda.cambiar_estado_evento(id_evento, completado)
+        except ErrorBovedaBloqueada:
+            return
+
+    def _refrescar_panel_horario(self) -> None:
+        fecha = self._fecha_actual()
+        self._limpiar_panel_horario()
+        fecha_corta = f"{fecha[8:10]}/{fecha[5:7]}"
+        titulo_panel = QLabel(f"Asuntos · {fecha_corta}")
+        titulo_panel.setWordWrap(True)
+        titulo_panel.setStyleSheet("font-weight: 600;")
+        self.diseno_horario.addWidget(titulo_panel)
+
+        try:
+            resumen = self.servicio_agenda.obtener_resumen_dia(fecha, ambito=self.ambito_activo)
+        except ErrorBovedaBloqueada:
+            aviso = QLabel("Bóveda bloqueada.")
+            aviso.setWordWrap(True)
+            self.diseno_horario.addWidget(aviso)
+            self.diseno_horario.addStretch(1)
+            return
+
+        if not resumen.eventos and not resumen.compromisos:
+            vacio = QLabel("Sin actividades ni vencimientos.")
+            vacio.setWordWrap(True)
+            self.diseno_horario.addWidget(vacio)
+            self.diseno_horario.addStretch(1)
+            return
+
+        for comp in resumen.compromisos:
+            estado = "Vencido" if comp.vencido else "Pendiente"
+            tarjeta_comp = QFrame()
+            tarjeta_comp.setObjectName("tarjetaAsuntoDia")
+            tarjeta_comp.setFrameShape(QFrame.Shape.StyledPanel)
+            lay_comp = QVBoxLayout(tarjeta_comp)
+            lay_comp.setContentsMargins(7, 5, 7, 5)
+            lay_comp.setSpacing(2)
+            etiqueta = QLabel(f"• {estado}: {comp.concepto} ({comp.monto} {comp.codigo_moneda})")
+            etiqueta.setWordWrap(True)
+            lay_comp.addWidget(etiqueta)
+            self.diseno_horario.addWidget(tarjeta_comp)
+
+        for evento in resumen.eventos:
+            tarjeta = _TarjetaAsuntoDia(evento, self._alternar_tarea_panel)
+            self.diseno_horario.addWidget(tarjeta)
+        self.diseno_horario.addStretch(1)
+
+    def refrescar_todo(self) -> None:
+        ambito = self.ambito_activo
+        try:
+            for vista in (
+                self.vista_tablero,
+                self.vista_movimientos,
+                self.vista_cuentas,
+                self.vista_operaciones,
+                self.vista_patrimonio,
+                self.vista_reportes,
+                self.vista_endeudamiento,
+            ):
+                vista.refrescar_datos(ambito)
+        except ErrorBovedaBloqueada:
+            return
+        self._refrescar_panel_horario()
+
+    def hideEvent(self, evento: QHideEvent) -> None:  # noqa: N802
+        self.guardar_pendientes()
+        super().hideEvent(evento)
+
+    def closeEvent(self, evento: QCloseEvent) -> None:  # noqa: N802
+        self.guardar_pendientes()
+        super().closeEvent(evento)
+        if not QCoreApplication.closingDown():
+            self.cerrado_por_usuario.emit()
+
+
+__all__ = ["VentanaEspacioTrabajo"]

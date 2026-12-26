@@ -1,0 +1,126 @@
+name: Integración continua y lanzamiento Linux
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publicar_release:
+        description: "Publicar paquetes en GitHub Releases"
+        required: false
+        type: boolean
+        default: false
+      etiqueta_manual:
+        description: "Etiqueta para el Release manual (ej. v0.1.0)"
+        required: false
+        type: string
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  verificacion:
+    name: Auditoría AST y pruebas (núcleo + UI offscreen)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar bibliotecas gráficas del sistema para Qt 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb1 libxcb-cursor0 libfontconfig1 libfreetype6 libglib2.0-bin \
+            libx11-6 libx11-xcb1 libwayland-client0
+
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sincronizar entorno Python 3.13
+        run: uv sync --frozen --python 3.13 --python-preference only-managed
+
+      - name: Auditoría AST (cero eval/float)
+        run: |
+          uv run python - <<'PY'
+          import ast, pathlib
+          hallazgos = []
+          for carpeta in ("src", "empaquetado"):
+              for ruta in sorted(pathlib.Path(carpeta).rglob("*.py")):
+                  arbol = ast.parse(ruta.read_text(encoding="utf-8"), filename=str(ruta))
+                  for nodo in ast.walk(arbol):
+                      if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name) and nodo.func.id in ("eval", "float"):
+                          hallazgos.append((str(ruta), nodo.lineno, nodo.func.id))
+          assert not hallazgos, f"Llamadas prohibidas encontradas: {hallazgos}"
+          print("AST OK: cero eval()/float().")
+          PY
+
+      - name: Compilar bytecode
+        run: uv run python -m compileall -q src
+
+      - name: Pruebas de núcleo y bóveda cifrada
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run python src/fdc_skema/pruebas/prueba_nucleo_boveda.py
+
+      - name: Pruebas de interfaz offscreen e IPC
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run python src/fdc_skema/pruebas/prueba_ui_offscreen.py
+
+  empaquetado_y_release:
+    name: Empaquetar (.deb, .AppImage, .tar.gz) y publicar Release
+    needs: verificacion
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar herramientas de empaquetado y bibliotecas Qt 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev squashfs-tools gcc binutils \
+            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb1 libxcb-cursor0 libfontconfig1 libfreetype6 libglib2.0-bin \
+            libx11-6 libx11-xcb1 libwayland-client0
+
+      - name: Configurar uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Construir paquetes distribuibles
+        run: ./empaquetado/construir_paquetes.sh
+
+      - name: Verificar integridad de paquetes
+        run: |
+          dpkg-deb --info dist/*.deb
+          ./dist/*.AppImage --appimage-offset
+          QT_QPA_PLATFORM=offscreen XDG_CACHE_HOME=/tmp/ci_appimage ./dist/*.AppImage --version
+          rm -rf /tmp/ci_appimage
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Subir artefactos a GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: paquetes-fdc-skema-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publicar en GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publicar_release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.etiqueta_manual }}
+          name: FDC-SKEMA ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.etiqueta_manual }}
+          body_path: CHANGELOG.md
+          files: dist/*
