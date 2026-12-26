@@ -431,6 +431,7 @@ class VistaEstadosCuenta(QWidget):
             "Guardar plantilla CSV de cuenta",
             "plantilla_estado_cuenta_fdc_skema.csv",
             "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -453,7 +454,11 @@ class VistaEstadosCuenta(QWidget):
             QMessageBox.warning(self, "FDC-SKEMA", "Selecciona una cuenta antes de importar CSV.")
             return
         ruta, _ = QFileDialog.getOpenFileName(
-            self, "Subir extracto CSV a la cuenta", "", "CSV (*.csv)"
+            self,
+            "Subir extracto CSV a la cuenta",
+            "",
+            "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -488,6 +493,7 @@ class VistaEstadosCuenta(QWidget):
             "Exportar CSV de la cuenta",
             f"estado_cuenta_{nombre_limpio}.csv",
             "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -508,7 +514,11 @@ class VistaEstadosCuenta(QWidget):
 
     def _exportar_csv_global(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Exportar CSV global", "movimientos_fdc_skema.csv", "CSV (*.csv)"
+            self,
+            "Exportar CSV global",
+            "movimientos_fdc_skema.csv",
+            "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -531,6 +541,7 @@ class VistaEstadosCuenta(QWidget):
             "Exportar Estado de Cuenta PDF",
             f"estado_cuenta_{nombre_limpio}.pdf",
             "PDF (*.pdf)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return

@@ -22,6 +22,13 @@ PORTALES_TASAS_VALIDOS = (
     "bce_frankfurter",
     "personalizado",
 )
+PORTALES_CRIPTO_VALIDOS = (
+    "cripto_global",
+    "usdt_venezuela",
+    "coingecko_cripto",
+    "personalizado",
+    "ninguno",
+)
 MONEDAS_VISOR_POR_DEFECTO = ("VES", "USD", "USDT", "EUR")
 
 COLORES_PERSONALIZADOS_BASE: dict[str, str] = {
@@ -65,6 +72,8 @@ VALORES_INICIALES: dict[str, Any] = {
     "permiso_internet": False,
     "portal_tasas": "global_cripto",
     "url_tasas": "",
+    "portal_tasas_cripto": "cripto_global",
+    "url_tasas_cripto": "",
     "frecuencia_tasas": "manual",
     "monedas_visor_superior": ["VES", "USD", "USDT"],
     "cache_tasas_mundiales": {},
@@ -561,6 +570,27 @@ class GestorAjustes:
         self.guardar_valor("url_tasas", str(valor).strip())
 
     @property
+    def portal_tasas_cripto(self) -> str:
+        valor = str(self._datos.get("portal_tasas_cripto", "cripto_global")).strip().lower()
+        return valor if valor in PORTALES_CRIPTO_VALIDOS else "cripto_global"
+
+    @portal_tasas_cripto.setter
+    def portal_tasas_cripto(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor(
+            "portal_tasas_cripto",
+            limpio if limpio in PORTALES_CRIPTO_VALIDOS else "cripto_global",
+        )
+
+    @property
+    def url_tasas_cripto(self) -> str:
+        return str(self._datos.get("url_tasas_cripto", "")).strip()
+
+    @url_tasas_cripto.setter
+    def url_tasas_cripto(self, valor: str) -> None:
+        self.guardar_valor("url_tasas_cripto", str(valor).strip())
+
+    @property
     def decimales_monto(self) -> int:
         try:
             valor = int(self._datos.get("decimales_monto", 2))
@@ -740,6 +770,7 @@ __all__ = [
     "ETIQUETAS_AMBITO_VALIDAS",
     "FRECUENCIAS_TASA_VALIDAS",
     "GestorAjustes",
+    "PORTALES_CRIPTO_VALIDOS",
     "PORTALES_TASAS_VALIDOS",
     "TEMAS_VALIDOS",
     "VALORES_INICIALES",

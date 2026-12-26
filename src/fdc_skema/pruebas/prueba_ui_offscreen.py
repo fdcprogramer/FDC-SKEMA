@@ -334,7 +334,46 @@ def main() -> None:
         _asegurar(pixmap_qr is not None and not pixmap_qr.isNull(), "El QR TOTP en memoria es nulo.")
 
         _asegurar(dialogo_cfg.spn_decimales_monto.value() == 2, "spn_decimales_monto debe iniciar en 2.")
+        _asegurar(
+            dialogo_cfg.spn_decimales_monto.suffix() == ""
+            and dialogo_cfg.spn_decimales_monto.width() <= 100,
+            "spn_decimales_monto debe ser un cuadro numérico compacto sin sufijo de texto.",
+        )
         _asegurar(dialogo_cfg.cmb_portal_tasas.count() >= 6, "cmb_portal_tasas debe listar >=6 portales.")
+        _asegurar(
+            dialogo_cfg.cmb_portal_tasas_cripto.count() >= 4
+            and dialogo_cfg.ed_url_tasas.isEnabled()
+            and dialogo_cfg.ed_url_tasas_cripto.isEnabled(),
+            "Las URLs Fiat y Cripto deben existir por separado y permanecer habilitadas.",
+        )
+        # Verificar renderizado real (fondo y borde) de botones en Configuración bajo tema sistema translúcido
+        ajustes.tema = "sistema"
+        gestor_temas.aplicar()
+        dialogo_cfg.show()
+        _procesar_eventos(app)
+        for nombre_btn, btn_chk in (
+            ("boton_sincronizar_festivos", dialogo_cfg.boton_sincronizar_festivos),
+            ("boton_actualizar_tasas", dialogo_cfg.boton_actualizar_tasas),
+            ("boton_abrir_conversor_cfg", dialogo_cfg.boton_abrir_conversor_cfg),
+        ):
+            img_btn = btn_chk.grab().toImage()
+            color_centro = img_btn.pixelColor(min(8, img_btn.width() - 1), img_btn.height() // 2)
+            _asegurar(
+                color_centro.alpha() > 0,
+                f"El botón {nombre_btn} se renderizó con fondo completamente transparente.",
+            )
+        dialogo_cfg.ed_url_tasas.setText("https://fiat.ejemplo.local/rates")
+        dialogo_cfg.ed_url_tasas_cripto.setText("https://cripto.ejemplo.local/simple/price")
+        dialogo_cfg.guardar()
+        _asegurar(
+            ajustes.url_tasas == "https://fiat.ejemplo.local/rates"
+            and ajustes.url_tasas_cripto == "https://cripto.ejemplo.local/simple/price",
+            "No se persistieron por separado url_tasas y url_tasas_cripto.",
+        )
+        dialogo_cfg.ed_url_tasas.clear()
+        dialogo_cfg.ed_url_tasas_cripto.clear()
+        dialogo_cfg.guardar()
+        dialogo_cfg.hide()
 
         # Alta y edición rápida de cuenta y categoría desde Configuración -> Personal
         ctrl_per = dialogo_cfg._ctrl_personal
@@ -805,15 +844,18 @@ def main() -> None:
         _asegurar(
             not ventana.grab().isNull(), "El renderizado de VentanaEspacioTrabajo es nulo."
         )
-        # Engranaje ⚙ y visor superior de 3 monedas en VentanaEspacioTrabajo
+        # Sin engranaje redundante: solo insignia de identidad abre Configuración + visor superior de 3 monedas
         _asegurar(
-            not ventana.boton_configuracion.isHidden() and ventana.boton_configuracion.text() == "⚙",
-            "Falta el botón de engranaje ⚙ en la cabecera de VentanaEspacioTrabajo.",
+            not hasattr(ventana, "boton_configuracion"),
+            "VentanaEspacioTrabajo no debe repetir el botón de engranaje redundante.",
         )
-        clic_cfg = {"ok": False}
-        ventana.solicitar_configuracion.connect(lambda: clic_cfg.__setitem__("ok", True))
-        ventana.boton_configuracion.click()
-        _asegurar(clic_cfg["ok"], "Pulsar ⚙ en VentanaEspacioTrabajo no emitió solicitar_configuracion.")
+        clic_seccion: list[str] = []
+        ventana.solicitar_configuracion_seccion.connect(clic_seccion.append)
+        ventana.insignia_identidad.identidad_pulsada.emit("personal")
+        _asegurar(
+            clic_seccion == ["personal"],
+            f"La insignia de perfil debe emitir solicitar_configuracion_seccion('personal'): {clic_seccion}",
+        )
         _asegurar(
             not ventana.visor_tasas.isHidden(),
             "El visor superior de 3 monedas debe ser visible en VentanaEspacioTrabajo.",

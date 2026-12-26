@@ -37,6 +37,7 @@ from fdc_skema.nucleo.catalogo_monedas import buscar_moneda_catalogo, listar_cat
 from fdc_skema.nucleo.compuerta_red import (
     ErrorRedBloqueada,
     obtener_compuerta_red,
+    obtener_portal_cripto,
     obtener_portal_tasas,
 )
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
@@ -288,14 +289,15 @@ class DialogoTasasConversorMundial(QDialog):
 
     def _actualizar_estado_portal(self) -> None:
         portal = obtener_portal_tasas(self.gestor_ajustes.portal_tasas)
+        portal_c = obtener_portal_cripto(self.gestor_ajustes.portal_tasas_cripto)
         fecha = self.gestor_ajustes.fecha_actualizacion_tasas
         if fecha:
             self.etiqueta_portal_estado.setText(
-                f"Portal activo: {portal.nombre} · Última actualización: {fecha}"
+                f"Fiat: {portal.nombre} · Cripto: {portal_c.nombre} · Última: {fecha}"
             )
         else:
             self.etiqueta_portal_estado.setText(
-                f"Portal activo: {portal.nombre} · Modo local · sin sincronizar en línea"
+                f"Fiat: {portal.nombre} · Cripto: {portal_c.nombre} · Sin sincronizar en línea"
             )
 
     def refrescar_panel(self) -> None:
@@ -453,6 +455,8 @@ class DialogoTasasConversorMundial(QDialog):
                 self.gestor_ajustes.portal_tasas,
                 url_personalizada=self.gestor_ajustes.url_tasas,
                 codigo_moneda_base="USD",
+                id_portal_cripto=self.gestor_ajustes.portal_tasas_cripto,
+                url_cripto_personalizada=self.gestor_ajustes.url_tasas_cripto,
             )
         except (ErrorRedBloqueada, ValueError, OSError) as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))

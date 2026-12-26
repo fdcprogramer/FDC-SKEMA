@@ -1,5 +1,25 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.2] — 2026-12-26
+
+Ajustes de usabilidad visual, carga de imágenes de perfil/logo y separación de fuentes Fiat/Cripto para **Linux (`x86_64`)**, preservando íntegramente los datos y ajustes de usuarios existentes.
+
+### Correcciones y mejoras
+- **Subida de foto de perfil y logo funcional bajo Modo Búnker:** se desactivan los diálogos nativos vía portal (`AA_DontUseNativeDialogs` + `QFileDialog.Option.DontUseNativeDialog`) para evitar el bloqueo de `xdg-desktop-portal` causado por `prctl(PR_SET_DUMPABLE, 0)`, se guarda al instante la imagen seleccionada y ahora un clic directo sobre la miniatura también abre el selector.
+- **Botones nítidos y visibles en Configuración:** se corrigió la regla QSS de cristal usando `.QWidget` (clase exacta) en lugar de `QWidget`, restaurando fondo y borde claro en todos los botones (`Restablecer`, `Sincronizar festivos ahora`, `Actualizar tasas ahora`, `Abrir conversor multimoneda…`, etc.).
+- **Cuadro numérico real para decimales y campos numéricos compactos:** `Decimales en montos` ahora muestra un selector numérico compacto (`78 px`, sin texto interno) con flechas SVG `▲`/`▼` estilizadas y ejemplo en vivo (`1.000.000,00`) al lado.
+- **Fuentes y URLs independientes para monedas Fiat y Criptomonedas:** nueva sección separada en **Configuración → Integración** con `Portal monedas Fiat` / `URL monedas Fiat (JSON)` y `Portal criptomonedas` / `URL criptomonedas (JSON)` siempre habilitados (soporta CoinGecko, Binance, paralelo USDT sin pisar la tasa oficial Fiat y endpoints JSON propios).
+- **Cabecera del Espacio de Trabajo más limpia:** se eliminó el botón redundante `⚙` de `VentanaEspacioTrabajo`, manteniendo la insignia de perfil/negocio como único acceso directo a Configuración (el widget flotante conserva su `⚙`).
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.2_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.2-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.2-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.2-py3-none-any.whl` y `fdc_skema-0.1.2.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.1] — 2026-12-26
 
 Actualización mayor funcional y visual para **Linux (`x86_64`)** que preserva íntegramente los datos y ajustes de usuarios existentes (`v0.1.0 → v0.1.1`).

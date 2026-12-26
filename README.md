@@ -12,7 +12,7 @@ Unifica **Agenda Diaria**, **Finanzas Personales**, **Contabilidad y Operación 
 - **Navegación 100 % por teclado y capas rápidas:** `Ctrl+Alt+S` trae el widget o espacio de trabajo encima y enfoca directamente la cuadrícula de días para moverse con flechas (`←`/`→`/`↑`/`↓`, `Enter`, `PageUp`/`PageDown`, `Home`); `Ctrl+Alt+F` envía la aplicación de vuelta al fondo.
 - **Exclusividad visual widget ↔ espacio de trabajo:** al abrir **Personal** (`Ctrl+Alt+1`) o **Negocio/Empresa** (`Ctrl+Alt+2`, ambos compatibles con teclado numérico), el widget se oculta automáticamente y reaparece al replegar con `Esc` o cerrar la ventana.
 - **Espacio de trabajo en 2 zonas con `QSplitter` persistentes:**
-  - *Zona izquierda (~70 %):* cabecera con botones `Personal`/`Negocio`, **insignia de identidad con foto/logo**, **visor superior en vivo de 3 monedas** (con conversor mundial de 160+ divisas) y botón `⚙`; barra superior de pestañas (`Ctrl+1…9`) con `Resumen Financiero`, `Movimientos`, `Cuentas y Presupuestos` / `Cuentas e Impuestos`, **`Estados de Cuenta`** (saldo corrido, conciliación bancaria, plantilla/importación/exportación CSV por cuenta y PDF), `Contactos e Inventario`, `Metas, Deudas y Patrimonio`, `Capacidad de Endeudamiento` (`DTI`/`DSCR`) y `Reportes y Datos` (PDF con identidad/logo, CSV SHA-256, ICS RFC 5545, respaldos en caliente y asistente IA opcional).
+  - *Zona izquierda (~70 %):* cabecera con botones `Personal`/`Negocio`, **insignia de identidad con foto/logo** (acceso directo a Configuración) y **visor superior en vivo de 3 monedas** (con conversor mundial de 160+ divisas); barra superior de pestañas (`Ctrl+1…9`) con `Resumen Financiero`, `Movimientos`, `Cuentas y Presupuestos` / `Cuentas e Impuestos`, **`Estados de Cuenta`** (saldo corrido, conciliación bancaria, plantilla/importación/exportación CSV por cuenta y PDF), `Contactos e Inventario`, `Metas, Deudas y Patrimonio`, `Capacidad de Endeudamiento` (`DTI`/`DSCR`) y `Reportes y Datos` (PDF con identidad/logo, CSV SHA-256, ICS RFC 5545, respaldos en caliente y asistente IA opcional).
   - *Zona derecha (~30 %):* calendario navegador sincronizado, tarjetas de asuntos diarios autoajustables sin recortes, notas rápidas del día y **Calculadora Contable Profesional en `Decimal` puro** (`+Imp`, `-Imp`, `Margen`, `Δ%`, `Cuota`, `M+/M-/MR/MC`, `GT`, cinta de auditoría y botón `A notas`).
 - **Monedas 100 % libres, catálogo mundial y precisión absoluta (`Decimal`):** catálogo de 160+ divisas + cripto (`USDT`, `USDC`, `BTC`, `ETH`), portales de tasas seleccionables, formato español universal (`1.000.000,00`) con decimales configurables (`0…6`) y `CampoMontoContable`. Cero `float`, cero `eval()`, cero `CAST(... AS REAL)`.
 - **5 modos de apariencia viva:** `sistema` (lee `QApplication.palette()`, `QPalette.ColorRole.Accent`, `kdeglobals` y Kvantum en vivo), `claro`, `oscuro`, `alto_contraste` y `personalizado`.
@@ -28,7 +28,7 @@ Todos los paquetes incluyen un entorno **Python 3.13 autocontenido** con únicam
 ### 1. Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon (`.deb`)
 
 ```bash
-sudo apt install ./dist/fdc-skema_0.1.1_amd64.deb
+sudo apt install ./dist/fdc-skema_0.1.2_amd64.deb
 ```
 
 Desinstalación limpia (conserva tus datos y bóveda en `~/.local/share/fdc-skema/`):
@@ -40,8 +40,8 @@ sudo apt remove fdc-skema
 ### 2. Cualquier distribución Linux (`.AppImage` universal, sin `libfuse2`)
 
 ```bash
-chmod +x ./dist/FDC-SKEMA-0.1.1-x86_64.AppImage
-./dist/FDC-SKEMA-0.1.1-x86_64.AppImage
+chmod +x ./dist/FDC-SKEMA-0.1.2-x86_64.AppImage
+./dist/FDC-SKEMA-0.1.2-x86_64.AppImage
 ```
 
 > El runtime ELF64 propio monta vía `squashfuse` si está disponible o extrae automáticamente una única vez en caché XDG (`$XDG_CACHE_HOME/fdc-skema/`) usando `unsquashfs`, por lo que funciona en Kubuntu 26.04, Fedora, Arch, openSUSE y entornos sin `libfuse2`.
@@ -49,8 +49,8 @@ chmod +x ./dist/FDC-SKEMA-0.1.1-x86_64.AppImage
 ### 3. Archivo portable (`.tar.gz`)
 
 ```bash
-tar -xzf ./dist/fdc-skema-0.1.1-linux-x86_64.tar.gz
-./fdc-skema-0.1.1-linux-x86_64/fdc-skema
+tar -xzf ./dist/fdc-skema-0.1.2-linux-x86_64.tar.gz
+./fdc-skema-0.1.2-linux-x86_64/fdc-skema
 ```
 
 ### 4. Ejecución desde el código fuente (`uv`)
@@ -81,7 +81,7 @@ El repositorio incluye workflows listos en `.github/workflows/` y un script loca
 Para subir código, etiqueta y paquetes en un solo paso:
 
 ```bash
-./empaquetado/publicar_lanzamiento.sh git@github.com:fdcprogramer/FDC-SKEMA.git v0.1.1
+./empaquetado/publicar_lanzamiento.sh git@github.com:fdcprogramer/FDC-SKEMA.git v0.1.2
 ```
 
 *(Si además defines `GITHUB_TOKEN`, el script sube directamente todos los instaladores de `dist/` al Release mediante la API REST de GitHub.)*
@@ -95,10 +95,10 @@ Para subir código, etiqueta y paquetes en un solo paso:
 ```
 
 Genera en `dist/`:
-- `fdc-skema_0.1.1_amd64.deb`
-- `FDC-SKEMA-0.1.1-x86_64.AppImage`
-- `fdc-skema-0.1.1-linux-x86_64.tar.gz`
-- `fdc_skema-0.1.1-py3-none-any.whl` y `fdc_skema-0.1.1.tar.gz`
+- `fdc-skema_0.1.2_amd64.deb`
+- `FDC-SKEMA-0.1.2-x86_64.AppImage`
+- `fdc-skema-0.1.2-linux-x86_64.tar.gz`
+- `fdc_skema-0.1.2-py3-none-any.whl` y `fdc_skema-0.1.2.tar.gz`
 - `SHA256SUMS.txt`
 
 ---

@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -68,8 +68,10 @@ from fdc_skema.nucleo.catalogo_monedas import (
 from fdc_skema.nucleo.compuerta_red import (
     ErrorRedBloqueada,
     detectar_territorio_sistema,
+    listar_portales_cripto,
     listar_portales_tasas,
     obtener_compuerta_red,
+    obtener_portal_cripto,
     obtener_portal_tasas,
 )
 from fdc_skema.nucleo.seguridad_boveda import (
@@ -276,9 +278,18 @@ class DialogoConfiguracion(QDialog):
         self.hora_inicio = QSpinBox()
         self.hora_inicio.setRange(0, 23)
         self.hora_inicio.setSuffix(":00 hrs")
+        self.hora_inicio.setFixedWidth(120)
+        fila_hora_inicio = QHBoxLayout()
+        fila_hora_inicio.addWidget(self.hora_inicio)
+        fila_hora_inicio.addStretch(1)
+
         self.hora_fin = QSpinBox()
         self.hora_fin.setRange(0, 23)
         self.hora_fin.setSuffix(":00 hrs")
+        self.hora_fin.setFixedWidth(120)
+        fila_hora_fin = QHBoxLayout()
+        fila_hora_fin.addWidget(self.hora_fin)
+        fila_hora_fin.addStretch(1)
 
         fila_region = QHBoxLayout()
         self.cmb_region = QComboBox()
@@ -301,20 +312,32 @@ class DialogoConfiguracion(QDialog):
 
         self.spn_decimales_monto = QSpinBox()
         self.spn_decimales_monto.setRange(0, 6)
-        self.spn_decimales_monto.setSuffix(" decimales")
+        self.spn_decimales_monto.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spn_decimales_monto.setFixedWidth(78)
+        self.lbl_ejemplo_decimales = QLabel("Ejemplo: 1.000.000,00")
+        self.spn_decimales_monto.valueChanged.connect(
+            lambda val: self.lbl_ejemplo_decimales.setText(
+                f"Ejemplo: {formatear_monto_contable('1000000', val)}"
+            )
+        )
+        fila_decimales = QHBoxLayout()
+        fila_decimales.setSpacing(10)
+        fila_decimales.addWidget(self.spn_decimales_monto)
+        fila_decimales.addWidget(self.lbl_ejemplo_decimales)
+        fila_decimales.addStretch(1)
 
         formulario.addRow("Nombre del hogar:", self.ed_nombre_hogar)
         formulario.addRow("Ámbitos activos:", self.cmb_ambitos)
         formulario.addRow("Modo de presencia:", self.cmb_presencia)
-        formulario.addRow("Decimales en montos:", self.spn_decimales_monto)
+        formulario.addRow("Decimales en montos:", fila_decimales)
         formulario.addRow("", self.chk_bandeja)
         formulario.addRow("Inicio del sistema:", self.chk_inicio_automatico)
         formulario.addRow("Atajo global agenda:", fila_agenda)
         formulario.addRow("Traer widget encima:", fila_frente)
         formulario.addRow("Enviar widget al fondo:", fila_fondo)
         formulario.addRow("Atajo salir/replegar:", fila_repliegue)
-        formulario.addRow("Inicio del itinerario:", self.hora_inicio)
-        formulario.addRow("Fin del itinerario:", self.hora_fin)
+        formulario.addRow("Inicio del itinerario:", fila_hora_inicio)
+        formulario.addRow("Fin del itinerario:", fila_hora_fin)
         formulario.addRow("País / región (ISO-2):", fila_region)
         formulario.addRow("", nota_region)
         lay_panel.addLayout(formulario)
@@ -572,30 +595,59 @@ class DialogoConfiguracion(QDialog):
             )
             self.lbl_avatar_personal.setPixmap(pixmap)
 
+    def eventFilter(self, objeto: QObject, evento: QEvent) -> bool:  # noqa: N802
+        if evento.type() == QEvent.Type.MouseButtonRelease:
+            if hasattr(self, "lbl_avatar_personal") and objeto is self.lbl_avatar_personal:
+                self._seleccionar_imagen_perfil("personal")
+                return True
+            if hasattr(self, "lbl_logo_negocio") and objeto is self.lbl_logo_negocio:
+                self._seleccionar_imagen_perfil("negocio")
+                return True
+        return super().eventFilter(objeto, evento)
+
     def establecer_imagen_perfil(self, ambito: str, ruta_origen: Path | None) -> str:
         es_negocio = ambito == "negocio"
+        ambito_norm = "negocio" if es_negocio else "personal"
         if ruta_origen is None:
             if es_negocio:
                 self._ruta_imagen_negocio = ""
             else:
                 self._ruta_imagen_personal = ""
-            self._actualizar_vista_previa_perfil("negocio" if es_negocio else "personal")
+            self._actualizar_vista_previa_perfil(ambito_norm)
+            if not self._cargando_valores:
+                if es_negocio:
+                    self.gestor_ajustes.perfil_negocio_imagen = ""
+                else:
+                    self.gestor_ajustes.perfil_personal_imagen = ""
+                self.configuracion_aplicada.emit()
             return ""
-        destino = importar_imagen_perfil(Path(ruta_origen), "negocio" if es_negocio else "personal")
+        destino = importar_imagen_perfil(Path(ruta_origen), ambito_norm)
         if es_negocio:
             self._ruta_imagen_negocio = destino
         else:
             self._ruta_imagen_personal = destino
-        self._actualizar_vista_previa_perfil("negocio" if es_negocio else "personal")
+        self._actualizar_vista_previa_perfil(ambito_norm)
+        if not self._cargando_valores:
+            if es_negocio:
+                self.gestor_ajustes.perfil_negocio_imagen = destino
+            else:
+                self.gestor_ajustes.perfil_personal_imagen = destino
+            self.configuracion_aplicada.emit()
         return destino
 
     def _seleccionar_imagen_perfil(self, ambito: str) -> None:
         titulo = "Seleccionar logo del negocio" if ambito == "negocio" else "Seleccionar foto de perfil"
+        carpeta_inicial = (
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+            or str(Path.home())
+        )
         ruta, _ = QFileDialog.getOpenFileName(
             self,
             titulo,
+            carpeta_inicial,
+            "Imágenes (*.png *.jpg *.jpeg *.webp *.svg *.bmp *.gif);;Todos los archivos (*)",
             "",
-            "Imágenes (*.png *.jpg *.jpeg *.webp *.svg)",
+            QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -618,8 +670,11 @@ class DialogoConfiguracion(QDialog):
         self.lbl_avatar_personal = QLabel()
         self.lbl_avatar_personal.setFixedSize(44, 44)
         self.lbl_avatar_personal.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_avatar_personal.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_avatar_personal.setToolTip("Haz clic para subir o cambiar tu foto de perfil")
+        self.lbl_avatar_personal.installEventFilter(self)
         fila_btn_img = QHBoxLayout()
-        self.btn_elegir_foto_personal = QPushButton("Foto…")
+        self.btn_elegir_foto_personal = QPushButton("Subir foto…")
         self.btn_quitar_foto_personal = QPushButton("Quitar")
         self.btn_elegir_foto_personal.clicked.connect(lambda: self._seleccionar_imagen_perfil("personal"))
         self.btn_quitar_foto_personal.clicked.connect(lambda: self.establecer_imagen_perfil("personal", None))
@@ -671,8 +726,11 @@ class DialogoConfiguracion(QDialog):
         self.lbl_logo_negocio = QLabel()
         self.lbl_logo_negocio.setFixedSize(44, 44)
         self.lbl_logo_negocio.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_logo_negocio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lbl_logo_negocio.setToolTip("Haz clic para subir o cambiar el logo del negocio")
+        self.lbl_logo_negocio.installEventFilter(self)
         fila_btn_img = QHBoxLayout()
-        self.btn_elegir_logo_negocio = QPushButton("Logo…")
+        self.btn_elegir_logo_negocio = QPushButton("Subir logo…")
         self.btn_quitar_logo_negocio = QPushButton("Quitar")
         self.btn_elegir_logo_negocio.clicked.connect(lambda: self._seleccionar_imagen_perfil("negocio"))
         self.btn_quitar_logo_negocio.clicked.connect(lambda: self.establecer_imagen_perfil("negocio", None))
@@ -705,6 +763,7 @@ class DialogoConfiguracion(QDialog):
         self.ed_umbral_inventario = CampoMontoContable(decimales=self.gestor_ajustes.decimales_monto)
         self.spn_mes_ejercicio = QSpinBox()
         self.spn_mes_ejercicio.setRange(1, 12)
+        self.spn_mes_ejercicio.setFixedWidth(88)
         fila_et_mon = QHBoxLayout()
         fila_et_mon.addWidget(self.etiqueta_negocio, 1)
         fila_et_mon.addWidget(self.moneda_negocio, 1)
@@ -744,11 +803,15 @@ class DialogoConfiguracion(QDialog):
         self.spn_opacidad_widget = QSpinBox()
         self.spn_opacidad_widget.setRange(5, 100)
         self.spn_opacidad_widget.setSuffix(" %")
+        self.spn_opacidad_widget.setFixedWidth(110)
         self.spn_opacidad_widget.valueChanged.connect(self._previsualizar_apariencia)
+        fila_opacidad = QHBoxLayout()
+        fila_opacidad.addWidget(self.spn_opacidad_widget)
+        fila_opacidad.addStretch(1)
 
         formulario.addRow("Modo de apariencia:", self.cmb_tema)
         formulario.addRow("", self.chk_transparencia_widget)
-        formulario.addRow("Opacidad del cristal:", self.spn_opacidad_widget)
+        formulario.addRow("Opacidad del cristal:", fila_opacidad)
 
         self._botones_color: dict[str, QPushButton] = {}
         for clave, etiqueta in ETIQUETAS_COLOR:
@@ -781,12 +844,21 @@ class DialogoConfiguracion(QDialog):
         self.lbl_descripcion_portal.setWordWrap(True)
         self.lbl_descripcion_portal.setStyleSheet("font-size: 11px;")
         self.ed_url_tasas = QLineEdit()
-        self.ed_url_tasas.setPlaceholderText("https://.../rates")
+        self.ed_url_tasas.setPlaceholderText("https://.../tasas-fiat.json")
+        self.cmb_portal_tasas_cripto = QComboBox()
+        for portal_c in listar_portales_cripto():
+            self.cmb_portal_tasas_cripto.addItem(portal_c.nombre, portal_c.id_portal)
+        self.cmb_portal_tasas_cripto.currentIndexChanged.connect(self._al_cambiar_portal_cripto)
+        self.lbl_descripcion_portal_cripto = QLabel("")
+        self.lbl_descripcion_portal_cripto.setWordWrap(True)
+        self.lbl_descripcion_portal_cripto.setStyleSheet("font-size: 11px;")
+        self.ed_url_tasas_cripto = QLineEdit()
+        self.ed_url_tasas_cripto.setPlaceholderText("https://.../tasas-cripto.json")
         self.frecuencia_tasas = QComboBox()
         self.frecuencia_tasas.addItems(list(FRECUENCIAS_TASA_VALIDAS))
         self.boton_actualizar_tasas = QPushButton("Actualizar tasas ahora")
         self.boton_actualizar_tasas.clicked.connect(self._actualizar_tasas_ahora)
-        self.boton_abrir_conversor_cfg = QPushButton("Abrir conversor mundial…")
+        self.boton_abrir_conversor_cfg = QPushButton("Abrir conversor multimoneda…")
         self.boton_abrir_conversor_cfg.clicked.connect(lambda: self._abrir_catalogo_mundial("personal"))
         fila_tasas = QHBoxLayout()
         fila_tasas.addWidget(self.frecuencia_tasas, 1)
@@ -805,9 +877,12 @@ class DialogoConfiguracion(QDialog):
         self.lbl_lectura_tasas_vivo.setStyleSheet("font-size: 11px; font-weight: 600;")
 
         form_red.addRow(self.chk_internet)
-        form_red.addRow("Portal de tasas:", self.cmb_portal_tasas)
+        form_red.addRow("Portal monedas Fiat:", self.cmb_portal_tasas)
         form_red.addRow("", self.lbl_descripcion_portal)
-        form_red.addRow("URL personalizada:", self.ed_url_tasas)
+        form_red.addRow("URL monedas Fiat (JSON):", self.ed_url_tasas)
+        form_red.addRow("Portal criptomonedas:", self.cmb_portal_tasas_cripto)
+        form_red.addRow("", self.lbl_descripcion_portal_cripto)
+        form_red.addRow("URL criptomonedas (JSON):", self.ed_url_tasas_cripto)
         form_red.addRow("Frecuencia:", fila_tasas)
         form_red.addRow("3 monedas del visor:", fila_visor_cfg)
         form_red.addRow("Lectura actual:", self.lbl_lectura_tasas_vivo)
@@ -858,6 +933,7 @@ class DialogoConfiguracion(QDialog):
         form_general_seg = QFormLayout()
         self.spn_minutos_inactividad = QSpinBox()
         self.spn_minutos_inactividad.setRange(0, 240)
+        self.spn_minutos_inactividad.setMaximumWidth(190)
         self.spn_minutos_inactividad.setSpecialValueText("Sin bloqueo automático")
         self.spn_minutos_inactividad.setSuffix(" min")
         form_general_seg.addRow("Bloqueo por inactividad:", self.spn_minutos_inactividad)
@@ -1156,6 +1232,9 @@ class DialogoConfiguracion(QDialog):
             self._seleccionar_en_combo_por_dato(self.cmb_portal_tasas, a.portal_tasas)
             self.ed_url_tasas.setText(a.url_tasas)
             self._al_cambiar_portal_tasas()
+            self._seleccionar_en_combo_por_dato(self.cmb_portal_tasas_cripto, a.portal_tasas_cripto)
+            self.ed_url_tasas_cripto.setText(a.url_tasas_cripto)
+            self._al_cambiar_portal_cripto()
             self.frecuencia_tasas.setCurrentText(a.frecuencia_tasas)
             self.ed_url_ia.setText(a.url_motor_ia)
             self.ed_modelo_ia.setText(a.modelo_ia)
@@ -1224,12 +1303,19 @@ class DialogoConfiguracion(QDialog):
         id_portal = str(self.cmb_portal_tasas.currentData() or "global_cripto")
         portal = obtener_portal_tasas(id_portal)
         self.lbl_descripcion_portal.setText(portal.descripcion)
-        es_personalizado = id_portal == "personalizado"
-        self.ed_url_tasas.setEnabled(es_personalizado)
-        if not es_personalizado:
-            self.ed_url_tasas.setPlaceholderText(portal.url_principal)
-        else:
-            self.ed_url_tasas.setPlaceholderText("https://.../rates")
+        self.ed_url_tasas.setEnabled(True)
+        self.ed_url_tasas.setPlaceholderText(
+            portal.url_principal or "https://.../tasas-fiat.json"
+        )
+
+    def _al_cambiar_portal_cripto(self) -> None:
+        id_portal_c = str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global")
+        portal_c = obtener_portal_cripto(id_portal_c)
+        self.lbl_descripcion_portal_cripto.setText(portal_c.descripcion)
+        self.ed_url_tasas_cripto.setEnabled(True)
+        self.ed_url_tasas_cripto.setPlaceholderText(
+            portal_c.url_principal or "https://.../tasas-cripto.json"
+        )
 
     def _actualizar_lectura_tasas_vivo(self) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:
@@ -1279,17 +1365,24 @@ class DialogoConfiguracion(QDialog):
             QMessageBox.information(self, "FDC-SKEMA", "Desbloquea la bóveda para actualizar tasas.")
             return
         id_portal = str(self.cmb_portal_tasas.currentData() or "global_cripto")
-        url = self.ed_url_tasas.text().strip()
-        if id_portal == "personalizado" and not url:
-            QMessageBox.warning(self, "FDC-SKEMA", "Indica la URL JSON del portal personalizado.")
+        url_fiat = self.ed_url_tasas.text().strip()
+        id_portal_cripto = str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global")
+        url_cripto = self.ed_url_tasas_cripto.text().strip()
+        if id_portal == "personalizado" and not url_fiat:
+            QMessageBox.warning(self, "FDC-SKEMA", "Indica la URL JSON para tasas de monedas Fiat.")
+            return
+        if id_portal_cripto == "personalizado" and not url_cripto:
+            QMessageBox.warning(self, "FDC-SKEMA", "Indica la URL JSON para tasas de criptomonedas.")
             return
         compuerta = obtener_compuerta_red()
         compuerta.configurar(self.chk_internet.isChecked(), self._bd_disponible())
         try:
             tasas_usd = compuerta.obtener_tasas_portal(
                 id_portal,
-                url_personalizada=url,
+                url_personalizada=url_fiat,
                 codigo_moneda_base="USD",
+                id_portal_cripto=id_portal_cripto,
+                url_cripto_personalizada=url_cripto,
             )
             if not tasas_usd:
                 QMessageBox.information(self, "FDC-SKEMA", "El portal no devolvió tasas válidas.")
@@ -1625,7 +1718,11 @@ class DialogoConfiguracion(QDialog):
 
     def _seleccionar_color(self, clave: str) -> None:
         inicial = QColor(self._colores_trabajo.get(clave, COLORES_PERSONALIZADOS_BASE[clave]))
-        color = QColorDialog.getColor(inicial, parent=self)
+        color = QColorDialog.getColor(
+            inicial,
+            parent=self,
+            options=QColorDialog.ColorDialogOption.DontUseNativeDialog,
+        )
         if not color.isValid():
             return
         self._colores_trabajo[clave] = color.name()
@@ -1765,12 +1862,14 @@ class DialogoConfiguracion(QDialog):
                 "colores_personalizados": dict(self._colores_trabajo),
                 "permiso_internet": self.chk_internet.isChecked(),
                 "portal_tasas": str(self.cmb_portal_tasas.currentData() or "global_cripto"),
+                "portal_tasas_cripto": str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global"),
                 "monedas_visor_superior": [
                     str(self.cmb_visor_cfg_1.currentData() or "VES"),
                     str(self.cmb_visor_cfg_2.currentData() or "USD"),
                     str(self.cmb_visor_cfg_3.currentData() or "USDT"),
                 ],
                 "url_tasas": self.ed_url_tasas.text().strip(),
+                "url_tasas_cripto": self.ed_url_tasas_cripto.text().strip(),
                 "frecuencia_tasas": self.frecuencia_tasas.currentText(),
                 "url_motor_ia": self.ed_url_ia.text().strip(),
                 "modelo_ia": self.ed_modelo_ia.text().strip(),

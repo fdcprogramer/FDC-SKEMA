@@ -48,7 +48,7 @@ from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.1"
+VERSION_APLICACION = "0.1.2"
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,
@@ -314,6 +314,7 @@ def main() -> None:
         return
 
     endurecer_proceso_linux()
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
     aplicacion = QApplication(sys.argv)
     QGuiApplication.setDesktopFileName(IDENTIFICADOR_DESKTOP)
     aplicacion.setApplicationName("FDC-SKEMA")
@@ -634,6 +635,8 @@ def main() -> None:
                 gestor_ajustes.portal_tasas,
                 url_personalizada=gestor_ajustes.url_tasas,
                 codigo_moneda_base="USD",
+                id_portal_cripto=gestor_ajustes.portal_tasas_cripto,
+                url_cripto_personalizada=gestor_ajustes.url_tasas_cripto,
             )
             if not tasas_usd:
                 return
@@ -661,11 +664,15 @@ def main() -> None:
     def programar_temporizador_tasas() -> None:
         reloj_tasas.stop()
         intervalo = INTERVALOS_TASAS_MS.get(gestor_ajustes.frecuencia_tasas)
-        portal_listo = (
+        portal_fiat_listo = (
             gestor_ajustes.portal_tasas != "personalizado"
             or bool(gestor_ajustes.url_tasas)
         )
-        if intervalo and gestor_ajustes.permiso_internet and portal_listo:
+        portal_cripto_listo = (
+            gestor_ajustes.portal_tasas_cripto != "personalizado"
+            or bool(gestor_ajustes.url_tasas_cripto)
+        )
+        if intervalo and gestor_ajustes.permiso_internet and portal_fiat_listo and portal_cripto_listo:
             reloj_tasas.setInterval(intervalo)
             reloj_tasas.start()
 

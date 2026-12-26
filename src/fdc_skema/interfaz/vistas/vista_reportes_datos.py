@@ -165,7 +165,11 @@ class VistaReportesDatos(QWidget):
 
     def _exportar_pdf_ejecutivo(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Exportar reporte financiero PDF", "reporte_financiero.pdf", "PDF (*.pdf)"
+            self,
+            "Exportar reporte financiero PDF",
+            "reporte_financiero.pdf",
+            "PDF (*.pdf)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -192,7 +196,11 @@ class VistaReportesDatos(QWidget):
 
     def _exportar_pdf_movimientos(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Exportar listado PDF", "movimientos.pdf", "PDF (*.pdf)"
+            self,
+            "Exportar listado PDF",
+            "movimientos.pdf",
+            "PDF (*.pdf)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -215,7 +223,11 @@ class VistaReportesDatos(QWidget):
 
     def _exportar_csv(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Exportar movimientos", "movimientos.csv", "CSV (*.csv)"
+            self,
+            "Exportar movimientos",
+            "movimientos.csv",
+            "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -228,7 +240,11 @@ class VistaReportesDatos(QWidget):
 
     def _importar_csv(self) -> None:
         ruta, _ = QFileDialog.getOpenFileName(
-            self, "Importar movimientos", "", "CSV (*.csv)"
+            self,
+            "Importar movimientos",
+            "",
+            "CSV (*.csv)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -255,7 +271,11 @@ class VistaReportesDatos(QWidget):
 
     def _exportar_ics(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Exportar agenda", "agenda.ics", "ICS (*.ics)"
+            self,
+            "Exportar agenda",
+            "agenda.ics",
+            "ICS (*.ics)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -267,7 +287,13 @@ class VistaReportesDatos(QWidget):
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
 
     def _importar_ics(self) -> None:
-        ruta, _ = QFileDialog.getOpenFileName(self, "Importar agenda", "", "ICS (*.ics)")
+        ruta, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importar agenda",
+            "",
+            "ICS (*.ics)",
+            options=QFileDialog.Option.DontUseNativeDialog,
+        )
         if not ruta:
             return
         try:
@@ -285,7 +311,11 @@ class VistaReportesDatos(QWidget):
 
     def _respaldo(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
-            self, "Crear respaldo", "fdc_skema_respaldo.sqlite3", "SQLite (*.sqlite3)"
+            self,
+            "Crear respaldo",
+            "fdc_skema_respaldo.sqlite3",
+            "SQLite (*.sqlite3)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
@@ -298,7 +328,11 @@ class VistaReportesDatos(QWidget):
 
     def _restaurar(self) -> None:
         ruta, _ = QFileDialog.getOpenFileName(
-            self, "Restaurar respaldo", "", "SQLite (*.sqlite3)"
+            self,
+            "Restaurar respaldo",
+            "",
+            "SQLite (*.sqlite3)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return

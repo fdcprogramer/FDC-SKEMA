@@ -396,6 +396,29 @@ def _obtener_ruta_svg_marca(color_hex: str) -> str:
     return str(ruta_svg).replace("\\", "/")
 
 
+def _obtener_ruta_svg_flecha(color_hex: str, arriba: bool = True) -> str:
+    """Genera en XDG_RUNTIME_DIR un SVG vectorial de flecha ▲/▼ para QSpinBox."""
+    limpio = color_hex.lstrip("#").lower() or "e2e8f0"
+    if not all(c in "0123456789abcdef" for c in limpio) or len(limpio) not in (3, 6):
+        limpio = "e2e8f0"
+    direccion = "arriba" if arriba else "abajo"
+    ruta_svg = obtener_ruta_socket_ipc(f"fdc-skema-flecha-{direccion}-{limpio}.svg")
+    if not ruta_svg.exists():
+        puntos = "2,7.5 6,3.5 10,7.5" if arriba else "2,4.5 6,8.5 10,4.5"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+            f'<polyline points="{puntos}" fill="none" stroke="#{limpio}" '
+            'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg>\n"
+        )
+        try:
+            ruta_svg.parent.mkdir(parents=True, exist_ok=True)
+            ruta_svg.write_text(svg, encoding="utf-8")
+        except OSError:
+            return ""
+    return str(ruta_svg).replace("\\", "/")
+
+
 def construir_qss(
     p: PaletaAplicacion,
     transparencia: bool = False,
@@ -405,11 +428,29 @@ def construir_qss(
     fondo_panel = color_rgba(p.panel, nivel_panel) if transparencia else p.panel
     fondo_base = color_rgba(p.base, max(36, min(72, nivel_panel + 8))) if transparencia else p.base
     fondo_alterno = color_rgba(p.alterno, max(30, min(64, nivel_panel))) if transparencia else p.alterno
-    fondo_boton = color_rgba(p.boton, max(42, min(76, nivel_panel + 12))) if transparencia else p.boton
-    fondo_hover = color_rgba(p.acento, 28)
-    fondo_activo = color_rgba(p.acento, 48)
+    color_boton_mezclado = (
+        p.boton
+        if p.fondo.lower() == "#000000" and p.acento.lower() == "#ffd400"
+        else _mezclar_hex_entero(QColor(p.boton), QColor(p.acento), 18).name()
+    )
+    fondo_boton = (
+        color_rgba(color_boton_mezclado, max(72, min(92, nivel_panel + 28)))
+        if transparencia
+        else color_boton_mezclado
+    )
+    fondo_hover = color_rgba(p.acento, 36)
+    fondo_activo = color_rgba(p.acento, 52)
     borde_suave = color_rgba(p.acento, 46) if transparencia else p.borde
-    borde_control = color_rgba(p.acento, 50) if transparencia else p.borde
+    borde_control = color_rgba(p.acento, 58) if transparencia else p.borde
+    borde_boton = (
+        color_rgba(p.acento, 82)
+        if transparencia
+        else (
+            p.borde
+            if p.fondo.lower() == "#000000" and p.acento.lower() == "#ffd400"
+            else _mezclar_hex_entero(QColor(p.borde), QColor(p.acento), 55).name()
+        )
+    )
     borde_casilla = (
         color_rgba(p.acento, 72)
         if transparencia
@@ -418,6 +459,10 @@ def construir_qss(
     fondo_casilla = color_rgba(p.base, 72) if transparencia else p.base
     ruta_marca = _obtener_ruta_svg_marca(p.texto_acento)
     regla_marca = f'    image: url("{ruta_marca}");\n' if ruta_marca else ""
+    ruta_flecha_arriba = _obtener_ruta_svg_flecha(p.texto, arriba=True)
+    ruta_flecha_abajo = _obtener_ruta_svg_flecha(p.texto, arriba=False)
+    regla_flecha_arriba = f'    image: url("{ruta_flecha_arriba}");\n' if ruta_flecha_arriba else ""
+    regla_flecha_abajo = f'    image: url("{ruta_flecha_abajo}");\n' if ruta_flecha_abajo else ""
     fondo_popup = color_rgba(p.fondo, 92) if transparencia else p.panel
 
     regla_cristal = (
@@ -425,9 +470,11 @@ def construir_qss(
 QWidget#ventanaEspacioTrabajo,
 QDialog#dialogoConfiguracion,
 QDialog#dialogoDesbloqueo,
-QWidget#ventanaEspacioTrabajo QWidget,
-QDialog#dialogoConfiguracion QWidget,
-QDialog#dialogoDesbloqueo QWidget {{
+QDialog#dialogoTasasConversor,
+QWidget#ventanaEspacioTrabajo .QWidget,
+QDialog#dialogoConfiguracion .QWidget,
+QDialog#dialogoDesbloqueo .QWidget,
+QDialog#dialogoTasasConversor .QWidget {{
     background-color: transparent;
 }}
 QWidget#ventanaEspacioTrabajo QSplitter,
@@ -435,7 +482,10 @@ QWidget#ventanaEspacioTrabajo QStackedWidget,
 QWidget#ventanaEspacioTrabajo QTabWidget,
 QDialog#dialogoConfiguracion QSplitter,
 QDialog#dialogoConfiguracion QStackedWidget,
-QDialog#dialogoConfiguracion QTabWidget {{
+QDialog#dialogoConfiguracion QTabWidget,
+QDialog#dialogoTasasConversor QSplitter,
+QDialog#dialogoTasasConversor QStackedWidget,
+QDialog#dialogoTasasConversor QTabWidget {{
     background-color: transparent;
     border: none;
 }}
@@ -482,6 +532,39 @@ QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDate
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QKeySequenceEdit:focus {{
     border-color: {p.acento};
 }}
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 22px;
+    font-weight: 600;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border-left: 1px solid {borde_control};
+    border-bottom: 1px solid {borde_suave};
+    background-color: {fondo_boton};
+    border-top-right-radius: 2px;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border-left: 1px solid {borde_control};
+    background-color: {fondo_boton};
+    border-bottom-right-radius: 2px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+    background-color: {fondo_hover};
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+{regla_flecha_arriba}    width: 10px;
+    height: 10px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+{regla_flecha_abajo}    width: 10px;
+    height: 10px;
+}}
 QComboBox QAbstractItemView {{
     background-color: {fondo_popup};
     color: {p.texto};
@@ -492,13 +575,19 @@ QComboBox QAbstractItemView {{
 QPushButton {{
     background-color: {fondo_boton};
     color: {p.texto_boton};
-    border: 1px solid {borde_control};
-    border-radius: 2px;
-    padding: 4px 10px;
+    border: 1px solid {borde_boton};
+    border-radius: 4px;
+    padding: 5px 12px;
+    font-weight: 600;
+    min-height: 20px;
 }}
 QPushButton:hover {{
     background-color: {fondo_hover};
-    border-color: {p.acento};
+    border: 1px solid {p.acento};
+}}
+QPushButton:pressed {{
+    background-color: {fondo_activo};
+    border: 1px solid {p.acento};
 }}
 QPushButton:focus {{
     border: 1px solid {p.acento};

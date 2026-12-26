@@ -106,6 +106,14 @@ def _iniciar_servidor_local_pruebas(
             if ruta == "/portal-bcv":
                 self._responder_json({"fuente": "oficial", "promedio": 52.50})
                 return
+            if ruta == "/portal-cripto-cg":
+                self._responder_json(
+                    {"tether": {"usd": 1.0}, "bitcoin": {"usd": 100000.0}, "ethereum": {"usd": 2500.0}}
+                )
+                return
+            if ruta == "/portal-paralelo-ve":
+                self._responder_json({"fuente": "paralelo", "promedio": 65.00})
+                return
             if ruta == f"/PublicHolidays/{anio_festivo}/VE":
                 self._responder_json(
                     [
@@ -662,6 +670,39 @@ def _bloque_red_ia_e_ipc(
             and tasas_portal["EUR"] == Decimal("0.900000")
             and tasas_portal["USDT"] == Decimal("1.000000"),
             f"obtener_tasas_portal bcv_venezuela falló: {tasas_portal}",
+        )
+        # Separación real de URL Fiat y URL Cripto (CoinGecko + Paralelo USDT sin pisar VES oficial)
+        tasas_mix_cg = compuerta.obtener_tasas_portal(
+            "bcv_venezuela",
+            urls_prueba={
+                "global_cripto": f"{url_base}/portal-global",
+                "bcv_venezuela": f"{url_base}/portal-bcv",
+                "personalizado_cripto": f"{url_base}/portal-cripto-cg",
+            },
+            id_portal_cripto="personalizado",
+            url_cripto_personalizada=f"{url_base}/portal-cripto-cg",
+            timeout=2.0,
+        )
+        _asegurar(
+            tasas_mix_cg["VES"] == Decimal("52.500000")
+            and tasas_mix_cg["BTC"] == Decimal("0.000010")
+            and tasas_mix_cg["ETH"] == Decimal("0.000400"),
+            f"Combinación Fiat + CoinGecko falló: {tasas_mix_cg}",
+        )
+        tasas_mix_par = compuerta.obtener_tasas_portal(
+            "bcv_venezuela",
+            urls_prueba={
+                "global_cripto": f"{url_base}/portal-global",
+                "bcv_venezuela": f"{url_base}/portal-bcv",
+                "usdt_venezuela": f"{url_base}/portal-paralelo-ve",
+            },
+            id_portal_cripto="usdt_venezuela",
+            timeout=2.0,
+        )
+        _asegurar(
+            tasas_mix_par["VES"] == Decimal("52.500000")
+            and tasas_mix_par["USDT"] == Decimal("0.807692"),
+            f"Cálculo USDT paralelo sin pisar VES oficial falló: {tasas_mix_par}",
         )
         actualizadas = sf.actualizar_tasas_monedas(tasas, tasas_relativas_a_principal=True)
         _asegurar(actualizadas >= 2, "No actualizó tasas de monedas.")

@@ -185,10 +185,6 @@ class VentanaEspacioTrabajo(QWidget):
         )
         self.visor_tasas.visor_pulsado.connect(self._abrir_panel_tasas)
         self.visor_tasas.tasas_actualizadas.connect(self.refrescar_todo)
-        self.boton_configuracion = QPushButton("⚙")
-        self.boton_configuracion.setToolTip("Abrir Configuración")
-        self.boton_configuracion.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.boton_configuracion.clicked.connect(self.solicitar_configuracion.emit)
         self.boton_plegar = QPushButton("Replegar (Esc)")
 
         cabecera.addWidget(self.boton_ambito_personal)
@@ -197,7 +193,6 @@ class VentanaEspacioTrabajo(QWidget):
         cabecera.addStretch(1)
         cabecera.addWidget(self.visor_tasas)
         cabecera.addWidget(self.etiqueta_atajos_pestanas)
-        cabecera.addWidget(self.boton_configuracion)
         cabecera.addWidget(self.boton_plegar)
         diseno_izq.addLayout(cabecera)
 
