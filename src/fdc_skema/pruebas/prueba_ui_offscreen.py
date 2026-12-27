@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from decimal import Decimal
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QPalette, QPixmap
+from PySide6.QtGui import QColor, QEnterEvent, QKeyEvent, QMouseEvent, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTabBar, QTableView
 
 from fdc_skema import asegurar_desktop_file, sincronizar_autostart_escritorio
@@ -48,6 +48,7 @@ from fdc_skema.interfaz.ventana_espacio_trabajo import (
 )
 from fdc_skema.interfaz.widget_calendario import (
     WidgetCalendarioEscritorio,
+    _CeldaDiaCalendario,
     _ContenedorItemItinerario,
     calcular_geometria_en_pantalla,
 )
@@ -1701,7 +1702,61 @@ def main() -> None:
             "No se restauró correctamente el idioma español en vivo.",
         )
         print("OK [12/12]: Soporte Multi-Idioma (sistema, Español e English en vivo) validado.")
-        print("EXITO TOTAL: 12/12 bloques de la prueba UI offscreen aprobados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 13: Reencuadre multimonitor del widget y clic sin arrastre
+        # ------------------------------------------------------------------
+        widget.replegar()
+        widget.show()
+        _procesar_eventos(app)
+        celda_prueba = widget._celdas_dias[15]
+        evento_clic = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(10, 10),
+            QPointF(10, 10),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(celda_prueba, evento_clic)
+        _procesar_eventos(app)
+        _asegurar(
+            evento_clic.isAccepted(),
+            "_CeldaDiaCalendario debe aceptar el clic izquierdo para no propagarlo a startSystemMove().",
+        )
+        _asegurar(
+            not widget.panel_itinerario.isHidden(),
+            "Pulsar una celda de día debe abrir el itinerario lateral.",
+        )
+        _asegurar(
+            widget._arrastre_origen is None,
+            "Pulsar una celda de día no debe activar el arrastre de ventana.",
+        )
+        # Reencuadre en borde izquierdo (-180) y derecho (1700)
+        area_chk = widget._area_pantalla_activa()
+        widget.move(area_chk.left() - 180, area_chk.top() + 20)
+        widget._mostrar_itinerario_lateral()
+        _procesar_eventos(app)
+        _asegurar(
+            widget.x() >= area_chk.left() + 8,
+            f"El widget con itinerario abierto no se rescató del borde izquierdo: x={widget.x()}, left={area_chk.left()}",
+        )
+        nx_der, _ny_der, w_der = calcular_geometria_en_pantalla(
+            1700, 20, 740, 350, QRect(0, 0, 1920, 1080)
+        )
+        _asegurar(
+            nx_der >= 8 and nx_der + w_der <= 1913,
+            f"Reencuadre borde derecho falló: {(nx_der, w_der)}",
+        )
+        nx_izq, _ny_izq, w_izq = calcular_geometria_en_pantalla(
+            -200, 20, 740, 350, QRect(0, 0, 1920, 1080)
+        )
+        _asegurar(
+            nx_izq == 8 and nx_izq + w_izq <= 1913,
+            f"Reencuadre borde izquierdo falló: {(nx_izq, w_izq)}",
+        )
+        print("OK [13/13]: Reencuadre en bordes y bloqueo de propagación de clic en celdas validados.")
+        print("EXITO TOTAL: 13/13 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

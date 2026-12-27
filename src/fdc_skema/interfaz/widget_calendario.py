@@ -241,6 +241,8 @@ class _CeldaDiaCalendario(QWidget):
             if padre is not None:
                 padre.setFocus(Qt.FocusReason.MouseFocusReason)
             self.pulsada.emit(self.fecha)
+            evento.accept()
+            return
         super().mousePressEvent(evento)
 
     def paintEvent(self, evento) -> None:  # noqa: N802
@@ -784,7 +786,11 @@ class WidgetCalendarioEscritorio(QWidget):
         self._pos_previa_expansion = QPoint(x, y)
 
     def _area_pantalla_activa(self) -> QRect:
-        pantalla = self.screen() or QGuiApplication.primaryScreen()
+        ancho_ancla = min(max(280, self.width()), max(280, self._ancho_compacto))
+        ancla = QPoint(self.x() + ancho_ancla // 2, self.y() + min(max(10, self.height() // 2), 36))
+        pantalla = QGuiApplication.screenAt(ancla)
+        if pantalla is None:
+            pantalla = self.screen() or QGuiApplication.primaryScreen()
         if pantalla is None:
             return QRect(0, 0, 1920, 1080)
         return pantalla.availableGeometry()
@@ -804,6 +810,8 @@ class WidgetCalendarioEscritorio(QWidget):
         prev_x = self._pos_previa_expansion.x() if self._pos_previa_expansion is not None else -1
         prev_y = self._pos_previa_expansion.y() if self._pos_previa_expansion is not None else -1
         tiene_prev = self._pos_previa_expansion is not None
+        ancho_compacto = int(max(280, self._ancho_compacto))
+        guardar_prev = (modo == "expandir") and (self._pos_previa_expansion is None)
         if modo == "plegar":
             self._pos_previa_expansion = None
 
@@ -812,12 +820,46 @@ class WidgetCalendarioEscritorio(QWidget):
     const pidObjetivo = {pid_actual};
     const modo = {json.dumps(modo)};
     const anchoRef = {int(ancho_referencia)};
+    const anchoCompacto = {ancho_compacto};
     const margen = 8;
     const servicioLocal = {json.dumps(servicio_local)};
     const rutaLocal = {json.dumps(RUTA_DBUS_GEOMETRIA)};
     const tienePrev = {"true" if tiene_prev else "false"};
+    const guardarPrev = {"true" if guardar_prev else "false"};
     const prevX = {int(prev_x)};
     const prevY = {int(prev_y)};
+
+    function elegirMonitor(anclaX, anclaY, respaldo) {{
+        const pantallas = workspace.screens || [];
+        if (!pantallas.length) {{
+            return respaldo;
+        }}
+        let mejor = null;
+        let mejorDist = Infinity;
+        for (let j = 0; j < pantallas.length; j++) {{
+            const s = pantallas[j];
+            const sg = s.geometry;
+            if (!sg) {{
+                continue;
+            }}
+            if (
+                anclaX >= sg.x && anclaX < sg.x + sg.width &&
+                anclaY >= sg.y && anclaY < sg.y + sg.height
+            ) {{
+                return s;
+            }}
+            const cx = Math.max(sg.x, Math.min(anclaX, sg.x + sg.width));
+            const cy = Math.max(sg.y, Math.min(anclaY, sg.y + sg.height));
+            const dx = anclaX - cx;
+            const dy = anclaY - cy;
+            const dist = dx * dx + dy * dy;
+            if (dist < mejorDist) {{
+                mejorDist = dist;
+                mejor = s;
+            }}
+        }}
+        return mejor || respaldo;
+    }}
 
     const ventanas = workspace.windowList();
     for (let i = 0; i < ventanas.length; i++) {{
@@ -826,27 +868,45 @@ class WidgetCalendarioEscritorio(QWidget):
             continue;
         }}
         const g = w.frameGeometry;
-        const out = w.output ? w.output.geometry : workspace.clientArea(2, w);
-        const ancho = Math.max(g.width, anchoRef);
+        const anchoAncla = Math.min(g.width, anchoCompacto);
+        const anclaX = g.x + anchoAncla * 0.5;
+        const anclaY = g.y + Math.min(g.height * 0.5, 36);
+        const monitorElegido = elegirMonitor(anclaX, anclaY, w.output);
+        let area = null;
+        if (monitorElegido) {{
+            try {{
+                area = workspace.clientArea(KWin.PlacementArea, monitorElegido, workspace.currentDesktop);
+            }} catch (_err) {{
+                area = monitorElegido.geometry;
+            }}
+            if (!area || area.width <= 0 || area.height <= 0) {{
+                area = monitorElegido.geometry;
+            }}
+        }} else {{
+            area = workspace.clientArea(2, w);
+        }}
+        const anchoObjetivo = Math.min(Math.max(g.width, anchoRef), area.width - margen * 2);
         const alto = g.height;
-        const minX = out.x + margen;
-        const maxX = Math.max(minX, out.x + out.width - ancho - margen);
-        const minY = out.y + margen;
-        const maxY = Math.max(minY, out.y + out.height - alto - margen);
+        const minX = area.x + margen;
+        const maxX = Math.max(minX, area.x + area.width - anchoObjetivo - margen);
+        const minY = area.y + margen;
+        const maxY = Math.max(minY, area.y + area.height - alto - margen);
 
-        if (modo === "expandir") {{
-            let nx = Math.max(minX, Math.min(g.x, maxX));
-            let ny = Math.max(minY, Math.min(g.y, maxY));
+        if (modo === "expandir" || modo === "reencuadrar") {{
+            const nx = Math.max(minX, Math.min(g.x, maxX));
+            const ny = Math.max(minY, Math.min(g.y, maxY));
             if (Math.round(nx) !== Math.round(g.x) || Math.round(ny) !== Math.round(g.y)) {{
-                if (servicioLocal) {{
-                    callDBus(servicioLocal, rutaLocal, "", "guardar_posicion_previa", Math.round(g.x), Math.round(g.y));
+                if (modo === "expandir" && guardarPrev && servicioLocal) {{
+                    const maxXComp = Math.max(minX, area.x + area.width - anchoCompacto - margen);
+                    const prevCompX = Math.max(minX, Math.min(g.x, maxXComp));
+                    callDBus(servicioLocal, rutaLocal, "", "guardar_posicion_previa", Math.round(prevCompX), Math.round(ny));
                 }}
                 w.frameGeometry = {{ x: Math.round(nx), y: Math.round(ny), width: g.width, height: g.height }};
             }}
         }} else if (modo === "plegar" && tienePrev) {{
-            const maxXPleg = Math.max(minX, out.x + out.width - g.width - margen);
-            let nx = Math.max(minX, Math.min(prevX, maxXPleg));
-            let ny = Math.max(minY, Math.min(prevY, maxY));
+            const maxXPleg = Math.max(minX, area.x + area.width - g.width - margen);
+            const nx = Math.max(minX, Math.min(prevX, maxXPleg));
+            const ny = Math.max(minY, Math.min(prevY, maxY));
             w.frameGeometry = {{ x: Math.round(nx), y: Math.round(ny), width: g.width, height: g.height }};
         }}
         break;
@@ -1125,12 +1185,13 @@ class WidgetCalendarioEscritorio(QWidget):
             self.setMinimumHeight(self._alto_bloqueado)
             self.setMaximumHeight(self._alto_bloqueado)
             self.panel_itinerario.setVisible(True)
-            if estaba_oculto:
-                if QGuiApplication.platformName() != "wayland" and (
-                    nuevo_x != self.x() or nuevo_y != self.y()
-                ):
+            if QGuiApplication.platformName() != "wayland" and (
+                nuevo_x != self.x() or nuevo_y != self.y()
+            ):
+                if estaba_oculto and self._pos_previa_expansion is None:
                     self._pos_previa_expansion = QPoint(self.x(), self.y())
-                    self.move(nuevo_x, nuevo_y)
+                self.move(nuevo_x, nuevo_y)
+            if estaba_oculto:
                 self.resize(ancho_objetivo, self._alto_bloqueado)
                 tamanos = self.gestor_ajustes.obtener_tamanos_divisor("widget_calendario_itinerario")
                 if tamanos:
@@ -1138,16 +1199,20 @@ class WidgetCalendarioEscritorio(QWidget):
                 else:
                     izq = max(280, min(self._ancho_compacto, ancho_objetivo - 260))
                     self.divisor_cuerpo.setSizes([izq, max(240, ancho_objetivo - izq)])
-                if QGuiApplication.platformName() == "wayland":
-                    QTimer.singleShot(
-                        20,
-                        lambda a=ancho_objetivo: self._ajustar_en_kwin_wayland("expandir", a),
-                    )
         finally:
             self._bloqueando_geometria = False
 
         self._cargar_itinerario_dia()
         obtener_gestor_idioma().aplicar_a_widget(self)
+        if QGuiApplication.platformName() == "wayland":
+            QTimer.singleShot(
+                25,
+                lambda a=ancho_objetivo: self._ajustar_en_kwin_wayland("expandir", a),
+            )
+            QTimer.singleShot(
+                120,
+                lambda a=ancho_objetivo: self._ajustar_en_kwin_wayland("expandir", a),
+            )
 
     def _cargar_itinerario_dia(self) -> None:
         self.etiqueta_itinerario.setText(f"Itinerario · {self._fecha_activa_obj.strftime('%d/%m/%Y')}")
@@ -1955,8 +2020,16 @@ class WidgetCalendarioEscritorio(QWidget):
             self._capa_inicial_aplicada = True
             if QGuiApplication.platformName() == "wayland":
                 QTimer.singleShot(80, lambda: self._aplicar_capa_kwin_wayland(self._en_primer_plano))
-            elif not self._en_primer_plano:
-                self.lower()
+                QTimer.singleShot(95, lambda: self._ajustar_en_kwin_wayland("reencuadrar", self.width()))
+            else:
+                if not self._en_primer_plano:
+                    self.lower()
+                area = self._area_pantalla_activa()
+                nx, ny, _ = calcular_geometria_en_pantalla(
+                    self.x(), self.y(), self.width(), self.height(), area
+                )
+                if nx != self.x() or ny != self.y():
+                    self.move(nx, ny)
 
     def refrescar(self) -> None:
         self._atajo_esc.setShortcut(QKeySequence(self.gestor_ajustes.atajo_repliegue))
@@ -2036,9 +2109,13 @@ class WidgetCalendarioEscritorio(QWidget):
 
     def mousePressEvent(self, evento: QMouseEvent) -> None:  # noqa: N802
         if evento.button() == Qt.MouseButton.LeftButton:
-            bordes = self._detectar_bordes_redimension(evento.position().toPoint())
+            punto = evento.position().toPoint()
+            bordes = self._detectar_bordes_redimension(punto)
             if bordes != Qt.Edge(0):
                 self._iniciar_redimension_usuario(bordes, evento.globalPosition().toPoint())
+                return
+            hijo = self.childAt(punto)
+            if isinstance(hijo, _CeldaDiaCalendario):
                 return
             if self.windowHandle() is not None and self.windowHandle().startSystemMove():
                 return

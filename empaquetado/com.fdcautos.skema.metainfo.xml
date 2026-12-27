@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.1.7" date="2026-12-26">
+      <description>
+        <p>Reencuadre multimonitor exacto del widget flotante al desplegar o plegar el itinerario lateral en KWin 6 Wayland y X11: evita que el clic en un día dispare startSystemMove(), mantiene la expansión dentro del monitor de origen (PlacementArea) sin saltar a pantallas vecinas ni salirse del borde, y rescata automáticamente posiciones fuera de pantalla al iniciar.</p>
+      </description>
+    </release>
     <release version="0.1.6" date="2026-12-26">
       <description>
         <p>Soporte multi-idioma nativo y en vivo (Automático del sistema, Español e English) en toda la aplicación, incluyendo widget flotante, Espacio de Trabajo, gráficos vectoriales, Configuración, bandeja del sistema y diálogos, preservando intactos todos los datos del usuario.</p>

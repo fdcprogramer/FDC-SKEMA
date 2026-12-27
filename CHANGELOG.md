@@ -1,5 +1,23 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.7] — 2026-12-26
+
+Corrección definitiva del **reencuadre multimonitor** del widget flotante al desplegar el itinerario lateral cerca de los bordes del monitor (`KDE Plasma 6 / KWin Wayland` y `X11`).
+
+### Correcciones
+- **Bloqueo de propagación de clic en celdas de día (`_CeldaDiaCalendario`):** acepta explícitamente el clic izquierdo (`evento.accept()`) y `WidgetCalendarioEscritorio.mousePressEvent` ignora clics sobre celdas de día para que nunca disparen `startSystemMove()` al abrir el itinerario.
+- **Selección determinista del monitor de origen y área útil `PlacementArea` (KWin 6 Wayland y X11):** calcula el punto de anclaje del calendario compacto antes de expandirse, elige el monitor real (o el más cercano si estaba arrastrado fuera de borde) y acota la expansión a su `PlacementArea` descontando paneles de Plasma — evitando saltos al monitor vecino o recortes en los bordes.
+- **Reencuadre en dos tiempos tras commit de superficie Wayland y rescate al iniciar:** aplica el ajuste tras cargar el itinerario (`25 ms` y `120 ms`), reencuadra incluso cuando el itinerario ya estaba abierto, y rescata posiciones previas fuera de pantalla en `showEvent`.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.7_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.7-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.7-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.7-py3-none-any.whl` y `fdc_skema-0.1.7.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.6] — 2026-12-26
 
 Soporte **multi-idioma nativo y en vivo (`Automático del sistema` / `Español` / `English`)** en toda la interfaz de **FDC-SKEMA** (`Linux x86_64`), permitiendo a usuarios de cualquier país utilizar la aplicación en inglés o español desde el primer arranque o cambiar de idioma en caliente sin reiniciar ni perder datos.
