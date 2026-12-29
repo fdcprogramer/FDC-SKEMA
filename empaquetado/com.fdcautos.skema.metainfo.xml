@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-29">
+      <description>
+        <p>Gran lanzamiento v0.2.0: sistema completo de documentos (Cotizaciones, Facturas, Notas de Entrega, Recibos y Reportes Financieros) con 5 plantillas por tipo y carga cifrada de membretes/HTML seguros, impresión física directa (QtPrintSupport/CUPS), mensajería web no invasiva (WhatsApp, Telegram, Email), Tablero Kanban compacto + Archivo Histórico, asistencia por voz y alertas habladas en RAM, panel Avanzado de Sitio Web y SEO (GA4, Search Console y PageSpeed con JWT RS256 bajo candados de Internet e IA), verificador no invasivo de actualizaciones y salto bidireccional sin ratón Panel ↔ Calculadora (Ctrl+Alt+C).</p>
+      </description>
+    </release>
     <release version="0.1.8" date="2026-12-28">
       <description>
         <p>Fijación permanente de la esquina o posición del widget flotante al desplegar el Espacio de Trabajo y replegar con Esc (o Ctrl+Alt+A) en KDE Plasma 6 Wayland (KWin) y X11, más endurecimiento integral de seguridad y rendimiento (auditoría fdc-audit 11/11): compuerta HTTP acotada a 2 MiB con redirecciones seguras, protección CSV Formula Injection, backoff y re-bloqueo 2FA TOTP, durabilidad os.fsync en bóveda/ajustes, sincronización asíncrona de tasas en QThreadPool, cálculo de saldos SQL O(1), DTSTAMP UTC conforme a RFC 5545 y modularización de ControladorAplicacion.</p>

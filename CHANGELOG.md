@@ -1,5 +1,35 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.2.0] — 2026-12-29
+
+Gran actualización de productividad operativa para **Linux (`x86_64`)** con **sistema completo de documentos personalizables (5 formatos × 5 plantillas + membretes/HTML cifrados)**, **impresión física directa (`QtPrintSupport` + CUPS)**, **mensajería web no invasiva (`WhatsApp Web`, `Telegram Web` y `Correo`)**, **Tablero Kanban compacto + Archivo Histórico**, **asistencia por voz y alertas habladas en RAM**, **panel `Avanzado` de Sitio Web y SEO (GA4, Search Console y PageSpeed)**, **verificador no invasivo de actualizaciones** y **salto rápido sin ratón Panel ↔ Calculadora (`Ctrl+Alt+C`)**, con migración SQLite aditiva sin pérdida de datos y auditoría integral `fdc-audit` (`8/8` pilares, `0` vulnerabilidades).
+
+### Novedades y mejoras
+- **Sistema de Documentos Comerciales y Contables (5 tipos × 5 plantillas + plantillas personalizadas cifradas):**
+  - Formatos semánticos diferenciados para **Cotizaciones**, **Facturas**, **Notas de Entrega** (doble firma obligatoria y valorización opcional), **Recibos** y **Reportes Financieros**, con inyección automática de cabecera desde el perfil activo (`Personal` o `Negocio`).
+  - Motor vectorial independiente de DPI (`300 / 600 / 1200 DPI` en aritmética entera/Decimal), salto multipágina real (`newPage()`) y tickets térmicos `80 mm` / `58 mm` (`QPageSize.SizeMatchPolicy.ExactMatch`).
+  - Carga segura de membretes gráficos (`PNG`, `JPG`, `SVG` `<= 5 MiB`) y plantillas `HTML/CSS` (`DocumentoHtmlSeguro` anti-LFI/SSRF que bloquea `file://`, `http://` y `https://`) almacenadas cifradas dentro de la bóveda en `plantillas_personalizadas`, administrables en **Configuración → Personal / Negocio** y con vista previa en miniatura (`Ctrl+Alt+V`).
+- **Automatización Documentos ↔ Agenda ↔ Cuentas por Cobrar e Inventario:**
+  - Las Cotizaciones generan alertas automáticas en `eventos_agenda`; al convertirse en Factura se cierra la alerta previa, se crea el evento de facturación/cobro y el asiento en **Cuentas por Cobrar**, descontando stock con candado atómico `inventario_descontado` (evitando doble descuento en Notas de Entrega derivadas).
+  - Trazabilidad visible en agenda de aplazamientos (`[APLAZADO xN]`) y anulaciones (`[ANULADO]`) con reversión contable y restitución única de existencias.
+- **Impresión Física Directa y Vista Previa (`QtPrintSupport` + CUPS):** botones **`Vista Previa de Impresión`** e **`Imprimir`** (`Ctrl+P`) en Documentos, Reportes Financieros, Estados de Cuenta e Informe SEO, con respaldo seguro `/usr/bin/lp` (`0600`) sin `shell=True`.
+- **Mensajería Web No Invasiva (`WhatsApp Web`, `Telegram Web` y `Correo RFC 6068`):** copia sincrónica de imagen `300 DPI` en `QClipboard` antes de `openUrl` (compatible con Wayland), normalización telefónica `E.164` según país ISO-2 y saneamiento estricto `urllib.parse.quote`.
+- **Tablero Kanban Compacto (`Personal` y `Negocio`) + Archivo Histórico:** barras horizontales de alta densidad con captura inmediata, atajos `Alt+←` / `Alt+→`, arrastre de pendientes de meses anteriores y archivado limpio con restauración y borrado en **Configuración → Archivo Histórico**.
+- **Asistencia por Voz y Alertas Habladas en RAM (`Configuración → Integración`):** síntesis PCM entera pura en RAM (`QAudioSink`, cero `float`, cero `/tmp`), captura de micrófono en RAM (`QAudioSource`), `QTextToSpeech` o motores locales offline (`piper`, `spd-say`, `whisper-cli`), indicador flotante sin robo de foco (`--dictar-voz` / `Ctrl+Alt+M`), horario silencioso y bloqueo total con bóveda cerrada.
+- **Sección `Avanzado` y Pestaña `Sitio Web y SEO`:** cliente nativo OAuth2 JWT `RS256` (`cryptography` + `time.time_ns()`) para **Google Analytics 4** (Tiempo Real e Histórico 28 días), **Google Search Console** y **PageSpeed Insights v5**, gobernado por **Candado 1** (Internet activo en `Integración`) y **Candado 2** (Modelo IA configurado para diagnóstico y recomendaciones SEO).
+- **Verificador No Invasivo de Actualizaciones:** barra contextual `Actualización disponible` en widget y Espacio de Trabajo visible únicamente si Internet está autorizado y existe una versión oficial superior en GitHub Releases.
+- **Salto Rápido sin Ratón Panel ↔ Calculadora (`Ctrl+Alt+C`):** atajo bidireccional editable en `Configuración → General` que salta desde cualquier campo del cuerpo principal hacia la `CalculadoraContable` y devuelve el foco exactamente al mismo campo al pulsarlo nuevamente.
+- **Auditoría Integral `fdc-audit` (`8/8` pilares):** `0` vulnerabilidades de seguridad caja blanca, `0` usos de `float()`/`eval()`, SQL 100 % estático parametrizado y `floor_guard` aprobado.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.2.0_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.2.0-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.2.0-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.2.0-py3-none-any.whl` y `fdc_skema-0.2.0.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.8] — 2026-12-28
 
 Fijación permanente de la **posición y esquina del widget flotante** al desplegar el Espacio de Trabajo (`Personal` / `Negocio`) y replegar con **`Esc`** (o `Ctrl+Alt+A` / bandeja) en **KDE Plasma 6 Wayland (`KWin`)** y **X11**, junto con el **endurecimiento integral de seguridad, durabilidad, rendimiento y arquitectura** verificado al `100 %` (`11/11` hallazgos resueltos) por la auditoría `fdc-audit`.

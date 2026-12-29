@@ -32,6 +32,7 @@ from fdc_skema.nucleo.gestor_atajos import (
     COMANDO_ABRIR_PERSONAL,
     COMANDO_ALTERNAR_AGENDA,
     COMANDO_BLOQUEAR_BOVEDA,
+    COMANDO_DICTAR_VOZ,
     COMANDO_ENVIAR_FONDO,
     COMANDO_PLEGAR_AGENDA,
     COMANDO_TRAER_FRENTE,
@@ -45,7 +46,7 @@ from fdc_skema.nucleo.rutas_sistema import (
 from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.8"
+VERSION_APLICACION = "0.2.0"
 
 MAPA_BANDERAS_IPC: tuple[tuple[str, str], ...] = (
     ("--alternar-agenda", COMANDO_ALTERNAR_AGENDA),
@@ -55,6 +56,7 @@ MAPA_BANDERAS_IPC: tuple[tuple[str, str], ...] = (
     ("--bloquear-boveda", COMANDO_BLOQUEAR_BOVEDA),
     ("--abrir-personal", COMANDO_ABRIR_PERSONAL),
     ("--abrir-negocio", COMANDO_ABRIR_NEGOCIO),
+    ("--dictar-voz", COMANDO_DICTAR_VOZ),
 )
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
@@ -245,12 +247,14 @@ def asegurar_desktop_file(
     atajo_agenda: str = "Ctrl+Alt+A",
     atajo_frente: str = "Ctrl+Alt+S",
     atajo_fondo: str = "Ctrl+Alt+F",
+    atajo_voz: str = "Ctrl+Alt+M",
 ) -> None:
     ruta = obtener_ruta_desktop()
     ejecutable = resolver_comando_ejecutable()
     atajo = (atajo_agenda or "Ctrl+Alt+A").strip() or "Ctrl+Alt+A"
     frente = (atajo_frente or "Ctrl+Alt+S").strip() or "Ctrl+Alt+S"
     fondo = (atajo_fondo or "Ctrl+Alt+F").strip() or "Ctrl+Alt+F"
+    voz = (atajo_voz or "Ctrl+Alt+M").strip() or "Ctrl+Alt+M"
     contenido = "\n".join(
         [
             "[Desktop Entry]",
@@ -263,7 +267,7 @@ def asegurar_desktop_file(
             "Categories=Office;Finance;Utility;",
             "X-GNOME-UsesNotifications=true",
             f"X-KDE-Shortcuts={atajo}",
-            "Actions=AlternarAgenda;TraerFrente;EnviarFondo;AbrirPersonal;AbrirNegocio;",
+            "Actions=AlternarAgenda;TraerFrente;EnviarFondo;AbrirPersonal;AbrirNegocio;DictarVoz;",
             "",
             "[Desktop Action AlternarAgenda]",
             "Name=Alternar agenda FDC-SKEMA",
@@ -289,6 +293,11 @@ def asegurar_desktop_file(
             "Name=Abrir ambito Negocio",
             f"Exec={_formatear_comando_desktop(ejecutable, '--abrir-negocio')}",
             "X-KDE-Shortcuts=Ctrl+Alt+2",
+            "",
+            "[Desktop Action DictarVoz]",
+            "Name=Dictado rápido por voz",
+            f"Exec={_formatear_comando_desktop(ejecutable, '--dictar-voz')}",
+            f"X-KDE-Shortcuts={voz}",
             "",
         ]
     )
@@ -341,6 +350,7 @@ def _imprimir_ayuda_cli() -> None:
                 "  --plegar-agenda     Repliega la ventana/itinerario y autoguarda",
                 "  --abrir-personal    Abre directamente el ámbito Personal",
                 "  --abrir-negocio     Abre directamente el ámbito Negocio/Empresa",
+                "  --dictar-voz        Inicia/detiene el dictado rápido por voz sin robar foco",
                 "  --bloquear-boveda   Bloquea la bóveda cifrada y limpia la clave en RAM",
                 "  --version, -v       Muestra la versión instalada",
                 "  --ayuda, --help, -h Muestra esta ayuda",
@@ -390,6 +400,7 @@ def main() -> None:
         gestor_ajustes.atajo_global_agenda,
         gestor_ajustes.atajo_traer_frente,
         gestor_ajustes.atajo_enviar_fondo,
+        gestor_ajustes.atajo_dictar_voz,
     )
     sincronizar_autostart_escritorio(gestor_ajustes.inicio_automatico)
     gestor_bd = GestorBaseDatos()
@@ -433,6 +444,7 @@ def main() -> None:
         aplicar_tasas_fn=aplicar_tasas_sincronizadas_en_memoria,
         asegurar_desktop_fn=asegurar_desktop_file,
         sincronizar_autostart_fn=sincronizar_autostart_escritorio,
+        version_aplicacion=VERSION_APLICACION,
     )
     sys.exit(controlador.iniciar())
 

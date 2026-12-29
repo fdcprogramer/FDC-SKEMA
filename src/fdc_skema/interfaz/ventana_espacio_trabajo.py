@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+import weakref
 
 from PySide6.QtCore import QCoreApplication, QDate, QEvent, QKeyCombination, QLocale, QObject, Qt, Signal
 from PySide6.QtGui import (
@@ -18,13 +19,18 @@ from PySide6.QtGui import (
     QTextCharFormat,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QCalendarWidget,
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -40,6 +46,7 @@ from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
     BarraAccionesHoverAgenda,
     DialogoPosponerActividad,
 )
+from fdc_skema.interfaz.componentes.barra_actualizacion import BarraAvisoActualizacion
 from fdc_skema.interfaz.componentes.identidad_perfil import WidgetIdentidadAmbito
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import BarraVisorTasas
@@ -50,13 +57,16 @@ from fdc_skema.interfaz.widget_calendario import detectar_atajo_ambito_teclado
 from fdc_skema.interfaz.vistas.vista_capacidad_endeudamiento import VistaCapacidadEndeudamiento
 from fdc_skema.interfaz.vistas.vista_cuentas_categorias import VistaCuentasCategorias
 from fdc_skema.interfaz.vistas.vista_estados_cuenta import VistaEstadosCuenta
+from fdc_skema.interfaz.vistas.vista_kanban import VistaKanban
 from fdc_skema.interfaz.vistas.vista_movimientos import VistaMovimientos
 from fdc_skema.interfaz.vistas.vista_operaciones import VistaOperaciones
 from fdc_skema.interfaz.vistas.vista_patrimonio_deudas import VistaPatrimonioDeudas
 from fdc_skema.interfaz.vistas.vista_reportes_datos import VistaReportesDatos
 from fdc_skema.interfaz.vistas.vista_tablero import VistaTablero
+from fdc_skema.interfaz.vistas.vista_web_seo import VistaSitioWebSeo
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
+from fdc_skema.nucleo.servicio_actualizaciones import InfoActualizacionDisponible
 from fdc_skema.nucleo.servicio_agenda import (
     CompromisoFinancieroDia,
     EventoAgenda,
@@ -218,6 +228,8 @@ class VentanaEspacioTrabajo(QWidget):
     solicitar_configuracion = Signal()
     solicitar_configuracion_seccion = Signal(str)
     agenda_modificada = Signal()
+    actualizar_app_solicitado = Signal()
+    descartar_actualizacion_solicitado = Signal()
 
     def __init__(
         self,
@@ -261,6 +273,9 @@ class VentanaEspacioTrabajo(QWidget):
 
         # Zona izquierda: navegación superior y vistas contables
         izquierda = QWidget()
+        self.panel_izquierdo = izquierda
+        self._ultimo_foco_cuerpo: weakref.ReferenceType[QWidget] | None = None
+        self._foco_previo_calculadora: weakref.ReferenceType[QWidget] | None = None
         izquierda.setMinimumWidth(560)
         diseno_izq = QVBoxLayout(izquierda)
         diseno_izq.setContentsMargins(0, 0, 2, 0)
@@ -286,12 +301,20 @@ class VentanaEspacioTrabajo(QWidget):
         )
         self.visor_tasas.visor_pulsado.connect(self._abrir_panel_tasas)
         self.visor_tasas.tasas_actualizadas.connect(self.refrescar_todo)
+        self.barra_actualizacion = BarraAvisoActualizacion(modo_compacto=False, parent=self)
+        self.barra_actualizacion.actualizar_solicitado.connect(
+            self.actualizar_app_solicitado.emit
+        )
+        self.barra_actualizacion.descartar_solicitado.connect(
+            self.descartar_actualizacion_solicitado.emit
+        )
         self.boton_plegar = QPushButton("Replegar (Esc)")
 
         cabecera.addWidget(self.boton_ambito_personal)
         cabecera.addWidget(self.boton_ambito_negocio)
         cabecera.addWidget(self.insignia_identidad)
         cabecera.addStretch(1)
+        cabecera.addWidget(self.barra_actualizacion)
         cabecera.addWidget(self.visor_tasas)
         cabecera.addWidget(self.etiqueta_atajos_pestanas)
         cabecera.addWidget(self.boton_plegar)
@@ -335,6 +358,7 @@ class VentanaEspacioTrabajo(QWidget):
             self.servicio_finanzas,
             gestor_ajustes=self.gestor_ajustes,
             gestor_bd=self.gestor_bd,
+            gestor_temas=self.gestor_temas,
         )
         self.vista_endeudamiento = VistaCapacidadEndeudamiento(
             self.servicio_finanzas,
@@ -345,6 +369,19 @@ class VentanaEspacioTrabajo(QWidget):
             self.servicio_archivos,
             gestor_ajustes=self.gestor_ajustes,
         )
+        self.vista_kanban = VistaKanban(
+            self.gestor_bd,
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+        )
+        self.vista_web_seo = VistaSitioWebSeo(
+            gestor_ajustes=self.gestor_ajustes,
+            gestor_bd=self.gestor_bd,
+            gestor_temas=self.gestor_temas,
+        )
+        self.vista_web_seo.solicitar_configuracion_integracion.connect(
+            lambda: self.solicitar_configuracion_seccion.emit("integracion")
+        )
         for vista in (
             self.vista_tablero,
             self.vista_movimientos,
@@ -354,6 +391,8 @@ class VentanaEspacioTrabajo(QWidget):
             self.vista_reportes,
             self.vista_endeudamiento,
             self.vista_estados_cuenta,
+            self.vista_kanban,
+            self.vista_web_seo,
         ):
             self.pila_vistas.addWidget(vista)
             vista.cambio_registrado.connect(self.refrescar_todo)
@@ -419,6 +458,15 @@ class VentanaEspacioTrabajo(QWidget):
         self.boton_plegar.clicked.connect(self._solicitar_repliegue)
         self.calendario_navegador.selectionChanged.connect(self._al_cambiar_fecha)
         self.lienzo.guardado_solicitado.connect(self._guardar_hoja)
+        self.lienzo.alternar_foco_calculadora_solicitado.connect(
+            self.alternar_foco_calculadora
+        )
+        self.vista_reportes.miniatura_documento_actualizada.connect(
+            self.lienzo.actualizar_miniatura_documento
+        )
+        self.vista_reportes.alternar_miniatura_solicitado.connect(
+            self.alternar_vista_previa_documento_miniatura
+        )
 
         self._atajos_pestanas: list[QAction] = []
         mods_ctrl_num = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier
@@ -435,6 +483,34 @@ class VentanaEspacioTrabajo(QWidget):
             accion.triggered.connect(lambda _ok=False, idx=numero - 1: self.activar_pestana_por_indice(idx))
             self.addAction(accion)
             self._atajos_pestanas.append(accion)
+
+        accion_diez = QAction(self)
+        accion_diez.setShortcuts(
+            [
+                QKeySequence("Ctrl+0"),
+                QKeySequence(QKeyCombination(mods_ctrl_num, Qt.Key.Key_0)),
+            ]
+        )
+        accion_diez.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        accion_diez.triggered.connect(lambda _ok=False: self.activar_pestana_por_indice(9))
+        self.addAction(accion_diez)
+        self._atajos_pestanas.append(accion_diez)
+
+        self._atajo_pestana_siguiente = QAction(self)
+        self._atajo_pestana_siguiente.setShortcuts(
+            [QKeySequence("Ctrl+Tab"), QKeySequence("Ctrl+PgDown")]
+        )
+        self._atajo_pestana_siguiente.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_pestana_siguiente.triggered.connect(lambda: self.ciclar_pestana_superior(+1))
+        self.addAction(self._atajo_pestana_siguiente)
+
+        self._atajo_pestana_anterior = QAction(self)
+        self._atajo_pestana_anterior.setShortcuts(
+            [QKeySequence("Ctrl+Shift+Tab"), QKeySequence("Ctrl+PgUp")]
+        )
+        self._atajo_pestana_anterior.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_pestana_anterior.triggered.connect(lambda: self.ciclar_pestana_superior(-1))
+        self.addAction(self._atajo_pestana_anterior)
 
         mods_ca = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
         self._atajo_ambito_personal = QAction(self)
@@ -490,12 +566,32 @@ class VentanaEspacioTrabajo(QWidget):
         self._atajo_fondo.triggered.connect(self.fondo_solicitado.emit)
         self.addAction(self._atajo_fondo)
 
+        self._atajo_vista_previa_doc = QAction(self)
+        self._atajo_vista_previa_doc.setShortcut(QKeySequence("Ctrl+Alt+V"))
+        self._atajo_vista_previa_doc.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_vista_previa_doc.triggered.connect(
+            self.alternar_vista_previa_documento_miniatura
+        )
+        self.addAction(self._atajo_vista_previa_doc)
+
+        sec_calc = (
+            self.gestor_ajustes.atajo_calculadora
+            if self.gestor_ajustes is not None
+            else "Ctrl+Alt+C"
+        )
+        self._atajo_calculadora = QAction(self)
+        self._atajo_calculadora.setShortcut(QKeySequence(sec_calc))
+        self._atajo_calculadora.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self._atajo_calculadora.triggered.connect(self.alternar_foco_calculadora)
+        self.addAction(self._atajo_calculadora)
+
         if self.gestor_temas is not None:
             self.gestor_temas.tema_cambiado.connect(self._aplicar_tema_ventana)
         obtener_gestor_idioma().idioma_cambiado.connect(self._aplicar_idioma_ventana)
         aplicacion = QApplication.instance()
         if aplicacion is not None:
             aplicacion.installEventFilter(self)
+            aplicacion.focusChanged.connect(self._al_cambiar_foco_aplicacion)
         self._aplicar_tema_ventana()
         self.actualizar_configuracion()
         self.cambiar_a_ambito(self.ambito_activo)
@@ -513,6 +609,183 @@ class VentanaEspacioTrabajo(QWidget):
         obtener_gestor_idioma().aplicar_a_widget(self)
         self.vista_tablero.graficos._refrescar_lienzos()
 
+    def alternar_vista_previa_documento_miniatura(self) -> bool:
+        """Alterna la vista previa en miniatura del documento justo en el área de la calculadora."""
+        if not self.lienzo.vista_previa_documento_activa():
+            try:
+                imagenes, titulo = self.vista_reportes.obtener_imagenes_previa_activa()
+                if imagenes:
+                    self.lienzo.actualizar_miniatura_documento(imagenes, titulo)
+            except Exception:
+                pass
+        return self.lienzo.alternar_vista_previa_documento()
+
+    def establecer_estado_actualizacion(
+        self, info: InfoActualizacionDisponible | None
+    ) -> None:
+        """Muestra la barra de actualización si y solo si Internet está activo y hay nueva versión."""
+        if self.gestor_ajustes is not None and not self.gestor_ajustes.permiso_internet:
+            self.barra_actualizacion.establecer_actualizacion(None)
+            return
+        descartada = (
+            self.gestor_ajustes.version_actualizacion_descartada
+            if self.gestor_ajustes is not None
+            else ""
+        )
+        self.barra_actualizacion.establecer_actualizacion(info, descartada)
+
+    def _texto_atajo_calculadora(self) -> str:
+        texto = self._atajo_calculadora.shortcut().toString().strip()
+        if texto:
+            return texto
+        if self.gestor_ajustes is not None:
+            return self.gestor_ajustes.atajo_calculadora
+        return "Ctrl+Alt+C"
+
+    def _widget_foco_actual(self) -> QWidget | None:
+        foco_app = QApplication.focusWidget()
+        if foco_app is not None and foco_app.window() is self:
+            return foco_app
+        return self.focusWidget()
+
+    def foco_en_calculadora(self) -> bool:
+        foco = self._widget_foco_actual()
+        calc = self.lienzo.calculadora
+        return bool(
+            foco is not None
+            and not self.lienzo.vista_previa_documento_activa()
+            and (foco is calc or calc.isAncestorOf(foco))
+        )
+
+    def _sincronizar_indicador_calculadora(
+        self, forzar_estado: bool | None = None
+    ) -> None:
+        en_calc = self.foco_en_calculadora() if forzar_estado is None else bool(forzar_estado)
+        self.lienzo.actualizar_indicador_calculadora(
+            en_calc, self._texto_atajo_calculadora()
+        )
+        obtener_gestor_idioma().aplicar_a_widget(self.lienzo.boton_atajo_calculadora)
+
+    def _al_cambiar_foco_aplicacion(
+        self, _anterior: QWidget | None, nuevo: QWidget | None
+    ) -> None:
+        if isinstance(nuevo, QWidget) and nuevo.window() is self:
+            if (
+                self.panel_izquierdo.isAncestorOf(nuevo)
+                and nuevo is not self.panel_izquierdo
+            ):
+                self._ultimo_foco_cuerpo = weakref.ref(nuevo)
+            self._sincronizar_indicador_calculadora()
+
+    def _resolver_widget_foco_valido(
+        self, ref: weakref.ReferenceType[QWidget] | None
+    ) -> QWidget | None:
+        if ref is None:
+            return None
+        try:
+            widget = ref()
+            if (
+                widget is not None
+                and widget.isVisible()
+                and widget.isEnabled()
+                and self.panel_izquierdo.isAncestorOf(widget)
+            ):
+                return widget
+        except RuntimeError:
+            return None
+        return None
+
+    def _resolver_foco_predeterminado_cuerpo(self) -> QWidget:
+        vista_actual = self.pila_vistas.currentWidget()
+        if vista_actual is not None:
+            tipos_prioritarios = (
+                QLineEdit,
+                QPlainTextEdit,
+                QAbstractSpinBox,
+                QComboBox,
+                QAbstractItemView,
+            )
+            for hijo in vista_actual.findChildren(QWidget):
+                if (
+                    isinstance(hijo, tipos_prioritarios)
+                    and hijo.isVisible()
+                    and hijo.isEnabled()
+                    and hijo.focusPolicy() != Qt.FocusPolicy.NoFocus
+                ):
+                    return hijo
+            for hijo in vista_actual.findChildren(QWidget):
+                if (
+                    hijo.isVisible()
+                    and hijo.isEnabled()
+                    and hijo.focusPolicy() != Qt.FocusPolicy.NoFocus
+                ):
+                    return hijo
+        return self.barra_pestanas
+
+    def alternar_foco_calculadora(self) -> bool:
+        """Alterna el foco entre el cuerpo principal de la app y la calculadora contable."""
+        if not self.foco_en_calculadora():
+            actual = self._widget_foco_actual()
+            if (
+                actual is not None
+                and self.panel_izquierdo.isAncestorOf(actual)
+                and actual is not self.panel_izquierdo
+            ):
+                self._ultimo_foco_cuerpo = weakref.ref(actual)
+                self._foco_previo_calculadora = weakref.ref(actual)
+            else:
+                self._foco_previo_calculadora = self._ultimo_foco_cuerpo
+            self.lienzo.enfocar_calculadora()
+            self._sincronizar_indicador_calculadora(forzar_estado=True)
+            return True
+
+        destino = (
+            self._resolver_widget_foco_valido(self._foco_previo_calculadora)
+            or self._resolver_widget_foco_valido(self._ultimo_foco_cuerpo)
+            or self._resolver_foco_predeterminado_cuerpo()
+        )
+        destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._sincronizar_indicador_calculadora(forzar_estado=False)
+        return False
+
+    def _evento_coincide_atajo_calculadora(self, evento: QKeyEvent) -> bool:
+        sec = self._atajo_calculadora.shortcut()
+        if sec.isEmpty():
+            return False
+        mods = evento.modifiers()
+        mods_norm = mods & ~Qt.KeyboardModifier.KeypadModifier
+        if bool(mods_norm & Qt.KeyboardModifier.ControlModifier) and bool(
+            mods_norm & Qt.KeyboardModifier.GroupSwitchModifier
+        ):
+            mods_norm = (
+                mods_norm & ~Qt.KeyboardModifier.GroupSwitchModifier
+            ) | Qt.KeyboardModifier.AltModifier
+        if (
+            QKeySequence(QKeyCombination(mods_norm, Qt.Key(evento.key()))).matches(sec)
+            == QKeySequence.SequenceMatch.ExactMatch
+        ):
+            return True
+        if sec.toString().strip().lower() != "ctrl+alt+c":
+            return False
+        tiene_ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        tiene_alt = bool(
+            mods
+            & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.GroupSwitchModifier)
+        )
+        sin_shift_meta = not bool(
+            mods & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.MetaModifier)
+        )
+        return bool(
+            tiene_ctrl
+            and tiene_alt
+            and sin_shift_meta
+            and (
+                evento.key()
+                in (Qt.Key.Key_C, Qt.Key.Key_copyright, Qt.Key.Key_cent)
+                or evento.nativeScanCode() == 54
+            )
+        )
+
     def eventFilter(self, objeto: QObject, evento: QEvent) -> bool:  # noqa: N802
         if (
             evento.type() == QEvent.Type.KeyPress
@@ -521,6 +794,17 @@ class VentanaEspacioTrabajo(QWidget):
             and objeto.window() is self
             and self.isVisible()
         ):
+            mods = evento.modifiers()
+            if self._evento_coincide_atajo_calculadora(evento):
+                self.alternar_foco_calculadora()
+                return True
+            if (
+                evento.key() == Qt.Key.Key_V
+                and bool(mods & Qt.KeyboardModifier.ControlModifier)
+                and bool(mods & Qt.KeyboardModifier.AltModifier)
+            ):
+                self.alternar_vista_previa_documento_miniatura()
+                return True
             ambito = detectar_atajo_ambito_teclado(evento)
             if ambito is not None:
                 self.cambiar_a_ambito(ambito)
@@ -644,6 +928,14 @@ class VentanaEspacioTrabajo(QWidget):
             return True
         return False
 
+    def ciclar_pestana_superior(self, delta: int) -> bool:
+        total = self.barra_pestanas.count()
+        if total <= 0:
+            return False
+        actual = max(0, self.barra_pestanas.currentIndex())
+        self.barra_pestanas.setCurrentIndex((actual + int(delta)) % total)
+        return True
+
     def _reconstruir_pestanas_superiores(self) -> None:
         idx_actual = self.barra_pestanas.currentIndex()
         prev_dato = self.barra_pestanas.tabData(idx_actual) if idx_actual >= 0 else None
@@ -659,7 +951,8 @@ class VentanaEspacioTrabajo(QWidget):
                 ("Estados de Cuenta", (7, "")),
                 ("Metas, Deudas y Patrimonio", (4, "")),
                 ("Capacidad de Endeudamiento", (6, "")),
-                ("Reportes y Datos", (5, "")),
+                ("Tablero Kanban", (8, "")),
+                ("Documentos y Reportes", (5, "")),
             ]
         else:
             opciones = [
@@ -670,22 +963,29 @@ class VentanaEspacioTrabajo(QWidget):
                 ("Contactos e Inventario", (3, "")),
                 ("Obligaciones y Patrimonio", (4, "")),
                 ("Capacidad de Endeudamiento", (6, "")),
-                ("Reportes y Datos", (5, "")),
+                ("Tablero Kanban", (8, "")),
+                ("Documentos y Reportes", (5, "")),
             ]
         if self._ia_habilitada():
             opciones.append(("Asistente IA", (5, "ia")))
+        if self.gestor_ajustes is not None and self.gestor_ajustes.web_seo_habilitado:
+            opciones.append(("Sitio Web y SEO", (9, "")))
 
         indice_destino = 0
         for i, (etiqueta, dato) in enumerate(opciones):
             self.barra_pestanas.addTab(etiqueta)
             self.barra_pestanas.setTabData(i, dato)
-            self.barra_pestanas.setTabToolTip(i, f"{etiqueta} (Ctrl+{i + 1})")
+            atajo_txt = "Ctrl+0" if i == 9 else f"Ctrl+{i + 1}"
+            self.barra_pestanas.setTabToolTip(i, f"{etiqueta} ({atajo_txt})")
             if prev_dato is not None and dato == prev_dato:
                 indice_destino = i
 
         self.barra_pestanas.setCurrentIndex(indice_destino)
         self.barra_pestanas.blockSignals(False)
-        self.etiqueta_atajos_pestanas.setText(f"Ctrl+1…{self.barra_pestanas.count()}")
+        total_tabs = self.barra_pestanas.count()
+        self.etiqueta_atajos_pestanas.setText(
+            "Ctrl+1…9, 0" if total_tabs >= 10 else f"Ctrl+1…{total_tabs}"
+        )
         self._al_cambiar_pestana(indice_destino)
         obtener_gestor_idioma().aplicar_a_widget(self)
 
@@ -737,6 +1037,9 @@ class VentanaEspacioTrabajo(QWidget):
             self._atajo_escape.setShortcut(QKeySequence(self.gestor_ajustes.atajo_repliegue))
             self._atajo_frente.setShortcut(QKeySequence(self.gestor_ajustes.atajo_traer_frente))
             self._atajo_fondo.setShortcut(QKeySequence(self.gestor_ajustes.atajo_enviar_fondo))
+            self._atajo_calculadora.setShortcut(
+                QKeySequence(self.gestor_ajustes.atajo_calculadora)
+            )
             activos = self.gestor_ajustes.ambitos_activos
             if activos == "solo_personal" and self.ambito_activo != "personal":
                 self.ambito_activo = "personal"
@@ -746,6 +1049,7 @@ class VentanaEspacioTrabajo(QWidget):
         self._actualizar_botones_ambito()
         self._actualizar_insignia_identidad()
         self._reconstruir_pestanas_superiores()
+        self._sincronizar_indicador_calculadora()
         self.visor_tasas.refrescar()
 
     def cambiar_a_ambito(self, ambito: str) -> bool:
@@ -970,6 +1274,8 @@ class VentanaEspacioTrabajo(QWidget):
                 self.vista_reportes,
                 self.vista_endeudamiento,
                 self.vista_estados_cuenta,
+                self.vista_kanban,
+                self.vista_web_seo,
             ):
                 vista.refrescar_datos(ambito)
             self.visor_tasas.refrescar()

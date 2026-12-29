@@ -79,6 +79,8 @@ Al pulsar `Ctrl+Alt+S`, el foco se ubica automáticamente sobre la cuadrícula d
 | `Ctrl+1` … `Ctrl+9` | Saltar directamente a la pestaña superior correspondiente (soporta `Ctrl+Num+1…9`) |
 | `Ctrl+Alt+S` | Traer la ventana del Espacio de Trabajo al frente |
 | `Ctrl+Alt+F` | Guardar apuntes, cerrar Espacio de Trabajo y enviar widget al fondo |
+| `Ctrl+Alt+C` *(editable)* | Saltar rápidamente del cuerpo/panel activo a la **Calculadora Contable** y, al pulsarlo nuevamente, devolver el foco al mismo campo del panel sin usar el ratón |
+| `Ctrl+Alt+V` | Alternar la vista previa en miniatura del documento en el área de la calculadora |
 | `Esc` *(editable)* | Autoguardar apuntes pendientes, ocultar Espacio de Trabajo y volver al widget |
 
 ### Distribución de pestañas por ámbito
@@ -89,7 +91,7 @@ Al pulsar `Ctrl+Alt+S`, el foco se ubica automáticamente sobre la cuadrícula d
 
 ## 4. Calculadora Contable Profesional (`Decimal` puro)
 
-Puedes escribir expresiones directamente con el teclado en el campo de expresión y pulsar `Enter` o `=`.
+Pulsa `Ctrl+Alt+C` *(configurable en `General → Saltar a calculadora / panel`)* desde cualquier panel del Espacio de Trabajo para saltar directo al campo de expresión, calcula pulsando `Enter` o `=` y vuelve a pulsar `Ctrl+Alt+C` para regresar al mismo campo donde estabas trabajando sin tocar el ratón.
 
 | Entrada / Botón | Función | Ejemplo |
 |---|---|---|

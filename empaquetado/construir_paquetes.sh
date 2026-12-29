@@ -127,7 +127,8 @@ qt_plugins = qt / "plugins"
 
 # 1. Conservar únicamente los módulos Python de PySide6 usados por FDC-SKEMA
 modulos_ok = {
-    "QtCore", "QtGui", "QtWidgets", "QtDBus", "QtNetwork", "QtPrintSupport", "QtSvg", "QtOpenGL"
+    "QtCore", "QtGui", "QtWidgets", "QtDBus", "QtNetwork", "QtPrintSupport", "QtSvg", "QtOpenGL",
+    "QtMultimedia", "QtTextToSpeech",
 }
 for entrada in list(pyside.iterdir()):
     nombre = entrada.name
@@ -168,6 +169,8 @@ plugins_ok = {
     "wayland-graphics-integration-client",
     "wayland-shell-integration",
     "generic",
+    "multimedia",
+    "texttospeech",
 }
 if qt_plugins.exists():
     for d in list(qt_plugins.iterdir()):
@@ -183,6 +186,7 @@ for mod in sorted(modulos_ok):
 for pat in ("libpyside6*.so*", "libshiboken6*.so*"):
     raices.extend(pyside.glob(pat))
     raices.extend((site / "shiboken6").glob(pat))
+raices.extend(qt_lib.glob("libQt6PrintSupport.so*"))
 if qt_plugins.exists():
     for d in plugins_ok:
         dp = qt_plugins / d
@@ -332,7 +336,7 @@ Keywords=agenda;calendario;finanzas;contabilidad;boveda;presupuesto;
 StartupWMClass=FDC-SKEMA
 X-GNOME-UsesNotifications=true
 X-KDE-Shortcuts=Ctrl+Alt+A
-Actions=AlternarAgenda;TraerFrente;EnviarFondo;AbrirPersonal;AbrirNegocio;
+Actions=AlternarAgenda;TraerFrente;EnviarFondo;AbrirPersonal;AbrirNegocio;DictarVoz;
 
 [Desktop Action AlternarAgenda]
 Name=Alternar agenda FDC-SKEMA
@@ -358,6 +362,11 @@ X-KDE-Shortcuts=Ctrl+Alt+1
 Name=Abrir ambito Negocio
 Exec=/usr/bin/fdc-skema --abrir-negocio
 X-KDE-Shortcuts=Ctrl+Alt+2
+
+[Desktop Action DictarVoz]
+Name=Comando de asistencia por voz
+Exec=/usr/bin/fdc-skema --dictar-voz
+X-KDE-Shortcuts=Ctrl+Alt+M
 EOF
 
 TAM_KB="$(du -sk "$DIR_DEB/opt" "$DIR_DEB/usr" | awk '{s+=$1} END {print s}')"
@@ -371,7 +380,7 @@ Installed-Size: ${TAM_KB}
 Maintainer: FDC Electronics Software <fdcprogramer@users.noreply.github.com>
 Homepage: https://github.com/fdcprogramer/FDC-SKEMA
 Depends: libc6 (>= 2.34), libstdc++6, libgl1, libegl1, libdbus-1-3, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-cursor0 | libxcb-util1, libfontconfig1, libfreetype6, libglib2.0-bin, libx11-6, libx11-xcb1, libwayland-client0
-Recommends: libwayland-egl1, xdg-desktop-portal
+Recommends: libwayland-egl1, xdg-desktop-portal, libpulse0 | pipewire-pulse, speech-dispatcher, libcups2t64 | libcups2, cups-client
 Description: Agenda diaria, finanzas personales y contabilidad PyME con bóveda cifrada
  FDC-SKEMA unifica widget de calendario flotante translúcido, itinerario horario,
  finanzas personales, contabilidad/operación PyME, calculadora contable en

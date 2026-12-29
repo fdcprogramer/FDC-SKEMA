@@ -472,11 +472,13 @@ QDialog#dialogoConfiguracion,
 QDialog#dialogoDesbloqueo,
 QDialog#dialogoTasasConversor,
 QDialog#dialogoPosponerActividad,
+QDialog#dialogoActualizarAplicacion,
 QWidget#ventanaEspacioTrabajo .QWidget,
 QDialog#dialogoConfiguracion .QWidget,
 QDialog#dialogoDesbloqueo .QWidget,
 QDialog#dialogoTasasConversor .QWidget,
-QDialog#dialogoPosponerActividad .QWidget {{
+QDialog#dialogoPosponerActividad .QWidget,
+QDialog#dialogoActualizarAplicacion .QWidget {{
     background-color: transparent;
 }}
 QWidget#ventanaEspacioTrabajo QSplitter,
@@ -586,6 +588,47 @@ QPushButton {{
 QPushButton#botonTeclaCalculadora {{
     padding: 3px 6px;
     min-height: 16px;
+}}
+QFrame#barraAvisoActualizacion {{
+    background-color: {color_rgba(p.acento, 28)};
+    border: 1px solid {p.acento};
+    border-radius: 4px;
+}}
+QFrame#barraAvisoActualizacion QLabel {{
+    background-color: transparent;
+    border: none;
+    color: {p.texto};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#botonActualizarApp {{
+    background-color: {p.acento};
+    color: {p.texto_acento};
+    border: 1px solid {p.acento};
+    border-radius: 3px;
+    padding: 2px 8px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#botonActualizarApp:hover {{
+    background-color: {fondo_activo};
+    color: {p.texto};
+    border: 1px solid {p.acento};
+}}
+QPushButton#botonDescartarActualizacion {{
+    background-color: transparent;
+    color: {p.texto};
+    border: 1px solid {borde_suave};
+    border-radius: 3px;
+    padding: 2px 7px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QPushButton#botonDescartarActualizacion:hover {{
+    background-color: {fondo_hover};
+    border: 1px solid {p.acento};
 }}
 QPushButton:hover {{
     background-color: {fondo_hover};
@@ -1082,6 +1125,47 @@ QWidget#widgetCalendarioFlotante QPushButton#botonPaneles:hover,
 QWidget#widgetCalendarioFlotante QPushButton#botonPaneles:focus {{
     border: 1px solid {p.acento};
     background-color: {fondo_hover};
+}}
+QWidget#widgetCalendarioFlotante QFrame#barraAvisoActualizacion {{
+    background-color: {color_rgba(p.acento, 34)};
+    border: 1px solid {p.acento};
+    border-radius: 4px;
+}}
+QWidget#widgetCalendarioFlotante QFrame#barraAvisoActualizacion QLabel {{
+    background-color: transparent;
+    border: none;
+    color: {p.texto};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonActualizarApp {{
+    background-color: {p.acento};
+    color: {p.texto_acento};
+    border: 1px solid {p.acento};
+    border-radius: 3px;
+    padding: 2px 7px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonActualizarApp:hover {{
+    background-color: {fondo_hover};
+    color: {p.texto};
+    border: 1px solid {p.acento};
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonDescartarActualizacion {{
+    background-color: transparent;
+    color: {p.texto};
+    border: 1px solid {borde_suave};
+    border-radius: 3px;
+    padding: 2px 6px;
+    min-height: 18px;
+    font-size: 11px;
+    font-weight: 500;
+}}
+QWidget#widgetCalendarioFlotante QPushButton#botonDescartarActualizacion:hover {{
+    background-color: {fondo_hover};
+    border: 1px solid {p.acento};
 }}
 QWidget#widgetCalendarioFlotante QLineEdit,
 QWidget#widgetCalendarioFlotante QComboBox,

@@ -1199,6 +1199,718 @@ def _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp: Path) -> None:
     print("OK [10/10]: Actualización v0.1.0 sin pérdida, estado de cuenta, conciliación, CSV y PDF con perfil.")
 
 
+def _bloque_v020_nucleo_integral(base_tmp: Path) -> None:
+    """Valida v0.2.0: migración v0.1.8->v0.2.0, documentos, mensajería, Kanban y voz."""
+    import base64
+    import time
+
+    from fdc_skema.nucleo.mensajeria_web import (
+        construir_uri_mailto,
+        construir_uri_telegram,
+        construir_uri_whatsapp,
+        normalizar_telefono_e164,
+    )
+    from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+    from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+    from fdc_skema.nucleo.servicio_voz import (
+        ServicioVoz,
+        empaquetar_wav_pcm16_en_memoria,
+        en_horario_silencioso,
+        generar_tono_pcm_entero,
+    )
+
+    dir_v020 = base_tmp / "v020_migracion"
+    dir_v020.mkdir(parents=True, exist_ok=True)
+    ruta_bd_leg = dir_v020 / "legacy.sqlite3"
+    ruta_bov_leg = dir_v020 / "legacy.boveda"
+
+    # 1. Crear BD esquema v0.1.8 (sin contactos.telegram ni tablas v0.2.0) y migrar a bóveda cifrada
+    conn_leg = sqlite3.connect(ruta_bd_leg)
+    try:
+        conn_leg.executescript(
+            """
+            CREATE TABLE monedas (
+                codigo TEXT PRIMARY KEY, nombre TEXT NOT NULL, simbolo TEXT NOT NULL,
+                tasa_referencia TEXT NOT NULL DEFAULT '1.00', es_principal INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE cuentas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL UNIQUE,
+                tipo TEXT NOT NULL, ambito TEXT NOT NULL DEFAULT 'negocio',
+                codigo_moneda TEXT NOT NULL DEFAULT 'USD', saldo_inicial TEXT NOT NULL DEFAULT '0.00',
+                activa INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE contactos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL,
+                tipo_relacion TEXT NOT NULL DEFAULT 'cliente', ambito TEXT NOT NULL DEFAULT 'negocio',
+                identificacion TEXT DEFAULT '', telefono TEXT DEFAULT '', correo TEXT DEFAULT '',
+                direccion TEXT DEFAULT '', notas TEXT DEFAULT ''
+            );
+            CREATE TABLE configuracion_segura (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+            INSERT INTO monedas VALUES ('USD', 'Dólar', '$', '1.00', 1);
+            INSERT INTO cuentas (nombre, tipo, ambito, codigo_moneda, saldo_inicial, activa)
+            VALUES ('Caja Principal', 'efectivo', 'negocio', 'USD', '100.00', 1);
+            INSERT INTO contactos (nombre, tipo_relacion, ambito, telefono, correo)
+            VALUES ('Cliente Legacy', 'cliente', 'negocio', '0412-555-1234', 'cliente@ejemplo.com');
+            INSERT INTO configuracion_segura VALUES ('monedas_sembradas', '1');
+            INSERT INTO configuracion_segura VALUES ('version_esquema', '3');
+            """
+        )
+        conn_leg.commit()
+    finally:
+        conn_leg.close()
+
+    gb_v = GestorBaseDatos(ruta_personalizada=ruta_bd_leg, ruta_boveda_personalizada=ruta_bov_leg)
+    gb_v.migrar_a_boveda("ClaveMigracion#2026")
+    gb_v.desbloquear_boveda("ClaveMigracion#2026")
+    with gb_v.conectar() as con_v:
+        fk_activo = con_v.execute("PRAGMA foreign_keys;").fetchone()[0]
+        _asegurar(int(fk_activo) == 1, "PRAGMA foreign_keys debe estar activo tras migrar.")
+        cols_c = {str(r[1]) for r in con_v.execute("PRAGMA table_info(contactos);").fetchall()}
+        _asegurar("telegram" in cols_c, "Falta columna contactos.telegram tras migración v0.2.0.")
+        tablas_v = {
+            str(r[0])
+            for r in con_v.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
+        }
+        for t_req in ("documentos", "documentos_lineas", "tablero_kanban"):
+            _asegurar(t_req in tablas_v, f"Falta tabla {t_req} tras migración v0.2.0.")
+        cli_row = con_v.execute("SELECT id, nombre FROM contactos WHERE nombre='Cliente Legacy';").fetchone()
+        _asegurar(cli_row is not None, "Se perdió registro de contacto durante migración v0.2.0.")
+        id_cli = int(cli_row["id"])
+        id_cta = int(con_v.execute("SELECT id FROM cuentas WHERE nombre='Caja Principal';").fetchone()["id"])
+
+    sf_v = ServicioFinanzas(gb_v)
+    sa_v = ServicioAgenda(gb_v)
+    sd_v = ServicioDocumentos(gb_v, sf_v, sa_v)
+    sk_v = ServicioKanban(gb_v)
+
+    id_art = sf_v.agregar_articulo(
+        codigo="SKU-100",
+        nombre="Sensor Industrial",
+        clase="producto",
+        existencia_actual="10.00",
+        existencia_minima="2.00",
+        costo_unitario="20.00",
+        precio_venta="50.00",
+        codigo_moneda="USD",
+        ambito="negocio",
+    )
+
+    # 2. Cotización -> alerta agenda -> Factura -> cierre alerta + CxC + descuento único -> Nota de Entrega derivada (sin doble descuento)
+    id_cot = sd_v.emitir_documento(
+        ambito="negocio",
+        tipo="cotizacion",
+        receptor_nombre="Cliente Legacy",
+        lineas=[
+            {
+                "inventario_id": id_art,
+                "codigo_sku": "SKU-100",
+                "descripcion": "Sensor Industrial",
+                "cantidad": "3",
+                "precio_unitario": "50.00",
+                "descuento_pct": "10.00",
+                "impuesto_pct": "16.00",
+            }
+        ],
+        moneda_codigo="USD",
+        fecha_emision="2026-12-10",
+        fecha_compromiso="2026-12-15",
+        contacto_id=id_cli,
+        cuenta_id=id_cta,
+    )
+    cot = sd_v.obtener_documento(id_cot)
+    _asegurar(
+        cot is not None
+        and cot["estado"] == "por_confirmar"
+        and int(cot["inventario_descontado"]) == 0
+        and cot["total"] == "156.60"
+        and cot["evento_agenda_id"] is not None,
+        f"Cotización inesperada: {cot}",
+    )
+    ev_cot_antes = [e for e in sa_v.listar_eventos() if e.id == int(cot["evento_agenda_id"])][0]
+    _asegurar(
+        "Cotización por confirmar" in ev_cot_antes.titulo and not ev_cot_antes.completado,
+        f"Evento de cotización inesperado: {ev_cot_antes}",
+    )
+
+    id_fac = sd_v.convertir_cotizacion_a_factura(id_cot, cuenta_id=id_cta, fecha_compromiso="2026-12-20")
+    cot_post = sd_v.obtener_documento(id_cot)
+    fac = sd_v.obtener_documento(id_fac)
+    ev_cot_post = [e for e in sa_v.listar_eventos() if e.id == int(cot["evento_agenda_id"])][0]
+    ev_fac = [e for e in sa_v.listar_eventos() if e.id == int(fac["evento_agenda_id"])][0]
+    art_post_fac = [a for a in sf_v.listar_inventario() if int(a["id"]) == id_art][0]
+    _asegurar(
+        cot_post["estado"] == "confirmada"
+        and ev_cot_post.completado is True
+        and fac["estado"] == "pendiente"
+        and int(fac["inventario_descontado"]) == 1
+        and fac["movimiento_id"] is not None
+        and "Facturación por cobrar" in ev_fac.titulo
+        and art_post_fac["existencia_actual"] == "7.00",
+        f"Conversión Cotización->Factura inconsistente: fac={fac}, stock={art_post_fac['existencia_actual']}",
+    )
+
+    # Nota de Entrega derivada NO debe volver a descontar stock
+    id_nde = sd_v.generar_nota_entrega_desde_documento(id_fac)
+    nde = sd_v.obtener_documento(id_nde)
+    art_post_nde = [a for a in sf_v.listar_inventario() if int(a["id"]) == id_art][0]
+    _asegurar(
+        nde["estado"] == "entregado"
+        and int(nde["inventario_descontado"]) == 0
+        and art_post_nde["existencia_actual"] == "7.00",
+        f"Nota de Entrega derivada descontó stock dos veces: stock={art_post_nde['existencia_actual']}",
+    )
+
+    # Liquidar desde ServicioFinanzas sincroniza documento y agenda sin doble descuento de stock
+    sf_v.liquidar_movimiento_pendiente(int(fac["movimiento_id"]), "2026-12-20")
+    fac_pag = sd_v.obtener_documento(id_fac)
+    ev_fac_pag = [e for e in sa_v.listar_eventos() if e.id == int(fac["evento_agenda_id"])][0]
+    art_post_liq = [a for a in sf_v.listar_inventario() if int(a["id"]) == id_art][0]
+    _asegurar(
+        fac_pag["estado"] == "pagado"
+        and ev_fac_pag.completado is True
+        and art_post_liq["existencia_actual"] == "7.00",
+        f"Sincronización al liquidar movimiento falló: fac={fac_pag}, stock={art_post_liq['existencia_actual']}",
+    )
+
+    # 3. Aplazamiento x2 + Anulación con abono parcial (confirmación obligatoria y restitución única)
+    id_fac2 = sd_v.emitir_documento(
+        ambito="negocio",
+        tipo="factura",
+        receptor_nombre="Cliente Legacy",
+        lineas=[
+            {
+                "inventario_id": id_art,
+                "codigo_sku": "SKU-100",
+                "descripcion": "Sensor Industrial",
+                "cantidad": "2",
+                "precio_unitario": "50.00",
+            }
+        ],
+        moneda_codigo="USD",
+        fecha_emision="2026-12-10",
+        fecha_compromiso="2026-12-12",
+        cuenta_id=id_cta,
+    )
+    fac2_ini = sd_v.obtener_documento(id_fac2)
+    ev_ini_id = int(fac2_ini["evento_agenda_id"])
+    sd_v.aplazar_documento(id_fac2, "2026-12-18")
+    sd_v.aplazar_documento(id_fac2, "2026-12-24")
+    fac2_apl = sd_v.obtener_documento(id_fac2)
+    evs_v = {e.id: e for e in sa_v.listar_eventos()}
+    _asegurar(
+        int(fac2_apl["conteo_aplazamientos"]) == 2
+        and fac2_apl["estado"] == "aplazado"
+        and "[APLAZADO → 2026-12-18]" in evs_v[ev_ini_id].titulo
+        and evs_v[ev_ini_id].completado is True
+        and "[APLAZADO x2]" in evs_v[int(fac2_apl["evento_agenda_id"])].titulo
+        and evs_v[int(fac2_apl["evento_agenda_id"])].completado is False,
+        f"Trazabilidad de aplazamiento x2 falló: {fac2_apl}",
+    )
+
+    sf_v.registrar_abono_pendiente(int(fac2_apl["movimiento_id"]), "25.00", "2026-12-19")
+    try:
+        sd_v.anular_documento(id_fac2, confirmar_reversion_pagos=False)
+        raise AssertionError("Anulación con abono debió exigir confirmación explícita.")
+    except ValueError:
+        pass
+    sd_v.anular_documento(id_fac2, confirmar_reversion_pagos=True)
+    fac2_anu = sd_v.obtener_documento(id_fac2)
+    art_post_anu = [a for a in sf_v.listar_inventario() if int(a["id"]) == id_art][0]
+    ev_anu = [e for e in sa_v.listar_eventos() if e.id == int(fac2_anu["evento_agenda_id"])][0]
+    _asegurar(
+        fac2_anu["estado"] == "anulado"
+        and int(fac2_anu["inventario_descontado"]) == 0
+        and fac2_anu["movimiento_id"] is None
+        and art_post_anu["existencia_actual"] == "7.00"
+        and "[ANULADO el " in ev_anu.titulo
+        and ev_anu.completado is True,
+        f"Anulación con reversión falló: fac={fac2_anu}, stock={art_post_anu['existencia_actual']}",
+    )
+
+    # 4. Saneamiento estricto de URIs wa.me, t.me y mailto: (RFC 6068)
+    _asegurar(normalizar_telefono_e164("0412-555-1234", "VE") == "584125551234", "Normalización E.164 falló.")
+    uri_wa = construir_uri_whatsapp("0412-555-1234", "Hola mundo", "VE")
+    _asegurar(
+        uri_wa == "https://wa.me/584125551234?text=Hola%20mundo" and "+" not in uri_wa,
+        f"URI WhatsApp incorrecta: {uri_wa}",
+    )
+    uri_tg_u = construir_uri_telegram("https://t.me/@Usuario_123", "", "@hola mundo", "VE")
+    _asegurar(
+        uri_tg_u == "https://t.me/Usuario_123?text=%20%40hola%20mundo",
+        f"URI Telegram usuario incorrecta: {uri_tg_u}",
+    )
+    uri_tg_t = construir_uri_telegram("", "0412-555-1234", "A" * 5000, "VE")
+    _asegurar(
+        uri_tg_t is not None
+        and uri_tg_t.startswith("https://t.me/+584125551234?text=")
+        and len(uri_tg_t.split("?text=", 1)[1]) == 4096,
+        "URI Telegram teléfono o recorte 4096 falló.",
+    )
+    uri_mail = construir_uri_mailto("test@ej.com\r\nBcc:evil@x.com", "Asunto\r\nIny", "Linea 1\nLinea 2")
+    _asegurar(
+        uri_mail.startswith("mailto:")
+        and "%0D" not in uri_mail.split("&body=", 1)[0]
+        and "%0A" not in uri_mail.split("&body=", 1)[0]
+        and "Linea%201%0D%0ALinea%202" in uri_mail,
+        f"URI mailto RFC 6068 incorrecta: {uri_mail}",
+    )
+
+    # 5. Kanban Personal y Negocio + Archivo Histórico
+    tk_p = sk_v.crear_tarjeta("personal", "Pagar seguro", mes_referencia="2026-11", prioridad="alta")
+    movidos = sk_v.traer_pendientes_meses_anteriores("2026-12")
+    _asegurar(movidos == 1, "traer_pendientes_meses_anteriores no trasladó el asunto previo.")
+    sk_v.mover_tarjeta(tk_p, +1)
+    sk_v.mover_tarjeta(tk_p, +1)
+    sk_v.archivar_tarjeta(tk_p)
+    _asegurar(not sk_v.listar_tarjetas_activas("personal", "2026-12"), "Tarjeta archivada sigue activa.")
+    hist = sk_v.listar_archivo_historico(ambito="personal", mes_referencia="2026-12", texto="seguro")
+    _asegurar(len(hist) == 1 and int(hist[0]["id"]) == tk_p, "Archivo Histórico no devolvió la tarjeta.")
+    sk_v.restaurar_tarjeta(tk_p)
+    _asegurar(len(sk_v.listar_tarjetas_activas("personal", "2026-12")) == 1, "Restauración Kanban falló.")
+    sk_v.eliminar_tarjeta_definitivamente(tk_p)
+
+    tk_n = sk_v.crear_tarjeta("negocio", "Despachar sensores", contacto_id=id_cli, documento_id=id_fac)
+    sk_v.mover_tarjeta(tk_n, "terminado")
+    _asegurar(sk_v.archivar_terminadas("negocio") == 1, "archivar_terminadas negocio falló.")
+
+    # 6. Síntesis PCM entera en RAM, Horario Silencioso y bloqueo seguro con bóveda cerrada
+    for perf in ("apertura", "confirmacion", "rechazo", "campanilla"):
+        pcm = generar_tono_pcm_entero(perf, 16000, 1)
+        _asegurar(len(pcm) > 0 and len(pcm) % 2 == 0, f"Tono PCM entero inválido para {perf}.")
+    wav = empaquetar_wav_pcm16_en_memoria(generar_tono_pcm_entero("confirmacion"), 16000, 1)
+    _asegurar(wav[:4] == b"RIFF" and wav[8:12] == b"WAVE", "Encabezado WAV en RAM inválido.")
+    _asegurar(
+        en_horario_silencioso("22:30", "21:00", "07:30") is True
+        and en_horario_silencioso("06:15", "21:00", "07:30") is True
+        and en_horario_silencioso("12:00", "21:00", "07:30") is False,
+        "Lógica de Horario Silencioso con cruce de medianoche falló.",
+    )
+
+    ajustes_v = GestorAjustes(dir_v020 / "ajustes_v020.json")
+    ajustes_v.voz_habilitada = True
+    ajustes_v.voz_dictado_habilitado = True
+    ajustes_v.voz_alertas_proactivas = True
+    ajustes_v.voz_horario_silencioso_activo = False
+    comp_v = CompuertaRed()
+    comp_v.configurar(True, True)
+    sv = ServicioVoz(ajustes_v, gb_v, comp_v)
+
+    # Prove-It F-002: STT HTTP remoto envía audio_wav_base64 decodificable al WAV original
+    recibidos_stt: list[dict[str, object]] = []
+
+    class _ManejadorSTTPrueba(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:
+            largo = int(self.headers.get("Content-Length", "0"))
+            cuerpo = json.loads(self.rfile.read(largo).decode("utf-8"))
+            recibidos_stt.append(cuerpo)
+            resp = json.dumps({"texto": "Revisar inventario a las 15:30"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv_stt = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ManejadorSTTPrueba)
+    hilo_stt = threading.Thread(target=srv_stt.serve_forever, daemon=True)
+    hilo_stt.start()
+    try:
+        ajustes_v.permiso_internet = True
+        ajustes_v.voz_motor_stt = "http_remoto"
+        ajustes_v.voz_url_stt_http = f"http://127.0.0.1:{srv_stt.server_address[1]}/stt"
+        texto_stt = sv.transcribidor.transcribir_wav_en_ram(wav)
+        _asegurar(
+            texto_stt == "Revisar inventario a las 15:30"
+            and len(recibidos_stt) == 1
+            and "audio_wav_base64" in recibidos_stt[0]
+            and base64.b64decode(str(recibidos_stt[0]["audio_wav_base64"])) == wav,
+            f"Prove-It F-002 falló: payload STT HTTP sin WAV base64 válido ({recibidos_stt}).",
+        )
+    finally:
+        srv_stt.shutdown()
+        srv_stt.server_close()
+        hilo_stt.join(timeout=2)
+
+    # Prove-It F-001: despacho STT asíncrono en QThreadPool (<0.08 s) sin bloquear hilo GUI
+    script_stt = dir_v020 / "stt_lento.py"
+    script_stt.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, time\n"
+        "_ = sys.stdin.buffer.read()\n"
+        "time.sleep(0.15)\n"
+        "sys.stdout.write('Reunion proveedor a las 16:00\\n')\n",
+        encoding="utf-8",
+    )
+    os.chmod(script_stt, 0o700)
+    ajustes_v.voz_motor_stt = "cli_local"
+    ajustes_v.voz_ruta_binario_stt = str(script_stt)
+    anotadas: list[tuple[int, str]] = []
+    sv.actividad_dictada.connect(lambda eid, tit: anotadas.append((eid, tit)))
+    t0 = time.monotonic()
+    sv._procesar_wav_dictado(wav)
+    dur_despacho = time.monotonic() - t0
+    _asegurar(
+        dur_despacho < 0.08,
+        f"Prove-It F-001 falló: _procesar_wav_dictado bloqueó el hilo GUI ({dur_despacho:.3f} s).",
+    )
+    app_ev = QGuiApplication.instance()
+    limite_stt = time.monotonic() + 3.0
+    while not anotadas and time.monotonic() < limite_stt:
+        if app_ev is not None:
+            app_ev.processEvents()
+        time.sleep(0.02)
+    _asegurar(
+        len(anotadas) == 1 and "Reunion proveedor" in anotadas[0][1],
+        f"Prove-It F-001 falló: la transcripción asíncrona no anotó la actividad ({anotadas}).",
+    )
+
+    # Comandos de asistencia por voz con la app minimizada (consultas, gasto Decimal, Kanban y control)
+    controles_voz: list[str] = []
+    sv.accion_control_solicitada.connect(controles_voz.append)
+    res_cons = sv.ejecutar_comando_voz("¿Qué tengo pendiente hoy?")
+    _asegurar(res_cons["accion"] == "consulta_agenda", f"Consulta agenda por voz falló: {res_cons}")
+    res_saldo = sv.ejecutar_comando_voz("¿Cuál es mi saldo en negocio?")
+    _asegurar(res_saldo["accion"] == "consulta_saldo" and res_saldo["cuentas"] >= 1, f"Consulta saldo falló: {res_saldo}")
+    res_gasto = sv.ejecutar_comando_voz("Registrar gasto de 18.50 en almuerzo negocio")
+    _asegurar(res_gasto["accion"] == "movimiento" and res_gasto["monto"] == "18.50", f"Gasto por voz falló: {res_gasto}")
+    res_kan = sv.ejecutar_comando_voz("Kanban preparar despacho urgente")
+    _asegurar(res_kan["accion"] == "kanban", f"Kanban por voz falló: {res_kan}")
+    res_ctrl = sv.ejecutar_comando_voz("Abrir negocio")
+    _asegurar(res_ctrl["accion"] == "control" and controles_voz == ["abrir_negocio"], f"Control por voz falló: {controles_voz}")
+    _asegurar(ajustes_v.atajo_dictar_voz == "Ctrl+Alt+M", f"Atajo voz por defecto debe ser Ctrl+Alt+M: {ajustes_v.atajo_dictar_voz}")
+
+    gb_v.bloquear_boveda()
+    _asegurar(sv.revisar_alertas_proactivas() == [], "Alertas proactivas no deben consultar con bóveda bloqueada.")
+    _asegurar(sv.alternar_dictado_rapido() is False, "Dictado debe rechazarse con bóveda bloqueada.")
+    sv.cerrar()
+    print("OK [11/11]: v0.2.0 migración cifrada, documentos/trazabilidad, mensajería web, Kanban y voz en RAM.")
+
+    # 6. Verificador de actualizaciones no invasivo (SemVer entero, CompuertaRed y servidor local mock)
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fdc_skema.nucleo.servicio_actualizaciones import (
+        consultar_actualizacion_remota,
+        es_url_lanzamiento_confiable,
+        es_version_mas_reciente,
+        extraer_info_actualizacion_json,
+        parsear_version_semantica,
+    )
+
+    _asegurar(
+        parsear_version_semantica("v0.2.1") == (0, 2, 1)
+        and es_version_mas_reciente("v0.2.1", "0.2.0") is True
+        and es_version_mas_reciente("v0.10.0", "0.2.9") is True
+        and es_version_mas_reciente("0.2.0", "0.2.0") is False
+        and es_version_mas_reciente("v0.1.9", "0.2.0") is False,
+        "Comparación semántica de versiones falló.",
+    )
+    _asegurar(
+        extraer_info_actualizacion_json(
+            {"tag_name": "v0.3.0-beta.1", "prerelease": True}, "0.2.0"
+        )
+        is None,
+        "Los prereleases no deben anunciarse como actualización estable.",
+    )
+    _asegurar(
+        es_url_lanzamiento_confiable("https://github.com/fdcprogramer/FDC-SKEMA/releases/tag/v0.2.1")
+        and not es_url_lanzamiento_confiable("https://malicioso.ejemplo.net/fdc.deb"),
+        "Validador de URLs confiables de lanzamiento falló.",
+    )
+
+    comp_act = CompuertaRed()
+    comp_act.configurar(False, True)
+    bloqueo_act = False
+    try:
+        consultar_actualizacion_remota(comp_act, "0.2.0", url_api="http://127.0.0.1:9/latest")
+    except ErrorRedBloqueada:
+        bloqueo_act = True
+    _asegurar(bloqueo_act, "consultar_actualizacion_remota debe bloquearse si permiso_internet=False.")
+
+    carga_release_mock = {
+        "tag_name": "v0.2.1",
+        "name": "FDC-SKEMA v0.2.1",
+        "body": "Correcciones menores y mejoras de estabilidad.",
+        "published_at": "2026-12-30T10:00:00Z",
+        "html_url": "https://github.com/fdcprogramer/FDC-SKEMA/releases/tag/v0.2.1",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "fdc-skema_0.2.1_amd64.deb",
+                "browser_download_url": "https://github.com/fdcprogramer/FDC-SKEMA/releases/download/v0.2.1/fdc-skema_0.2.1_amd64.deb",
+            },
+            {
+                "name": "FDC-SKEMA-0.2.1-x86_64.AppImage",
+                "browser_download_url": "https://github.com/fdcprogramer/FDC-SKEMA/releases/download/v0.2.1/FDC-SKEMA-0.2.1-x86_64.AppImage",
+            },
+            {
+                "name": "externo.deb",
+                "browser_download_url": "https://otro-dominio.invalid/externo.deb",
+            },
+        ],
+    }
+
+    class _ManejadorReleaseLocal(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            cuerpo = json.dumps(carga_release_mock).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, _formato: str, *_args) -> None:
+            return
+
+    srv_rel = ThreadingHTTPServer(("127.0.0.1", 0), _ManejadorReleaseLocal)
+    hilo_rel = threading.Thread(target=srv_rel.serve_forever, daemon=True)
+    hilo_rel.start()
+    try:
+        comp_act.configurar(True, True)
+        url_rel_local = f"http://127.0.0.1:{srv_rel.server_port}/releases/latest"
+        info_rel = consultar_actualizacion_remota(comp_act, "0.2.0", url_api=url_rel_local)
+        _asegurar(
+            info_rel is not None
+            and info_rel.version_nueva == "0.2.1"
+            and info_rel.url_deb.endswith("fdc-skema_0.2.1_amd64.deb")
+            and info_rel.url_appimage.endswith(".AppImage")
+            and info_rel.url_descarga_recomendada("deb") == info_rel.url_deb
+            and info_rel.url_descarga_recomendada("appimage") == info_rel.url_appimage,
+            f"Resultado inesperado de consultar_actualizacion_remota: {info_rel}",
+        )
+        _asegurar(
+            consultar_actualizacion_remota(comp_act, "0.2.1", url_api=url_rel_local) is None,
+            "No debe reportar actualización cuando la versión local coincide con la remota.",
+        )
+    finally:
+        srv_rel.shutdown()
+        srv_rel.server_close()
+
+    ajustes_v.comprobar_actualizaciones = True
+    ajustes_v.version_actualizacion_descartada = "0.2.1"
+    ajustes_v_rec = GestorAjustes(ruta_personalizada=dir_v020 / "ajustes_v020.json")
+    _asegurar(
+        ajustes_v_rec.comprobar_actualizaciones is True
+        and ajustes_v_rec.version_actualizacion_descartada == "0.2.1",
+        "Persistencia de ajustes de actualización falló.",
+    )
+
+    # 7. Plantillas 5x5 (300 y 600 DPI), membrete PNG + HTML seguro anti-LFI/SSRF y OAuth2 RS256 + SEO Decimal
+    from cryptography.hazmat.primitives import hashes as cr_hashes
+    from cryptography.hazmat.primitives import serialization as cr_ser
+    from cryptography.hazmat.primitives.asymmetric import padding as cr_pad
+    from cryptography.hazmat.primitives.asymmetric import rsa as cr_rsa
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QUrl
+
+    from fdc_skema.interfaz.componentes.documento_html_seguro import (
+        DocumentoHtmlSeguro,
+        construir_documento_html_personalizado,
+    )
+    from fdc_skema.interfaz.componentes.renderizador_documentos import RenderizadorDocumentos
+    from fdc_skema.nucleo.servicio_plantillas import (
+        ServicioPlantillas,
+        TIPOS_DOCUMENTO_SOPORTADOS,
+        generar_plantilla_html_ejemplo,
+    )
+    from fdc_skema.nucleo.servicio_web_seo import (
+        ConfiguracionWebSeo,
+        cargar_json_decimal,
+        construir_jwt_rs256_google,
+        parsear_ga4_historico,
+        parsear_ga4_tiempo_real,
+        parsear_pagespeed,
+        parsear_search_console,
+    )
+
+    gb_v.desbloquear_boveda("ClaveMigracion#2026")
+    srv_pl = ServicioPlantillas(gb_v)
+    rend = RenderizadorDocumentos()
+    perfil_neg = {
+        "ambito": "negocio",
+        "nombre": "FDC Electronics C.A.",
+        "identificacion": "J-40123456-8",
+        "contacto": "+58 412 555 0100 · ventas@fdc.local",
+        "direccion": "Av. Industrial 45",
+        "ruta_imagen": "",
+    }
+    perfil_per = {
+        "ambito": "personal",
+        "nombre": "Axel Colina",
+        "identificacion": "V-18.945.895",
+        "contacto": "axel@ejemplo.local",
+        "direccion": "Urb. Norte",
+        "ruta_imagen": "",
+    }
+
+    # 7a y 7b: 5 tipos x 5 plantillas a 300 DPI y simulación 600 DPI
+    for tipo_d in TIPOS_DOCUMENTO_SOPORTADOS:
+        muestra_doc: dict[str, object] = {
+            "ambito": "personal" if tipo_d == "recibo" else "negocio",
+            "tipo": tipo_d,
+            "numero_correlativo": f"TST-{tipo_d[:3].upper()}-01",
+            "fecha_emision": "2026-12-29",
+            "fecha_compromiso": "2027-01-10",
+            "receptor_nombre": "Receptor Prueba",
+            "receptor_documento": "J-99999999-1",
+            "receptor_direccion": "Calle Central #10",
+            "moneda_codigo": "USD",
+            "subtotal": "100.00",
+            "descuento_total": "0.00",
+            "impuesto_total": "16.00",
+            "total": "116.00",
+            "estado": "por_confirmar" if tipo_d == "cotizacion" else "pendiente",
+            "mostrar_precios": tipo_d != "nota_entrega",
+            "tamano_papel": "CARTA",
+            "notas_pie": "Condiciones de prueba.",
+            "lineas": [
+                {
+                    "codigo_sku": "SKU-1",
+                    "descripcion": "Ítem prueba",
+                    "unidad": "und.",
+                    "cantidad": "2",
+                    "precio_unitario": "50.00",
+                    "descuento_pct": "0",
+                    "impuesto_pct": "16",
+                    "total_linea": "116.00",
+                }
+            ],
+            "kpis": [{"etiqueta": "Ingresos", "valor": "$ 100,00"}],
+            "secciones_tablas": [
+                {"titulo": "Resumen", "columnas": ["Concepto", "Monto"], "filas": [["Ventas", "$ 100,00"]]}
+            ],
+        }
+        perfil_uso = perfil_per if tipo_d == "recibo" else perfil_neg
+        for pid in range(1, 6):
+            muestra_doc["plantilla_id"] = pid
+            imgs_300 = rend.renderizar_documento_imagenes(
+                muestra_doc, perfil_emisor=perfil_uso, resolucion_dpi=300
+            )
+            _asegurar(
+                len(imgs_300) >= 1 and not imgs_300[0].isNull(),
+                f"Falló QImage 300 DPI para {tipo_d} plantilla {pid}.",
+            )
+            if pid == 1:
+                ruta_p300 = dir_v020 / f"doc_{tipo_d}_p{pid}_300.pdf"
+                rend.exportar_documento_pdf(
+                    ruta_p300, muestra_doc, perfil_emisor=perfil_uso, resolucion_dpi=300
+                )
+                _asegurar(
+                    ruta_p300.read_bytes()[:5] == b"%PDF-",
+                    f"PDF 300 DPI inválido para {tipo_d}.",
+                )
+                imgs_600 = rend.renderizar_documento_imagenes(
+                    muestra_doc, perfil_emisor=perfil_uso, resolucion_dpi=600
+                )
+                _asegurar(
+                    imgs_600[0].width() >= imgs_300[0].width() * 2 - 2,
+                    f"Escalado 600 DPI incoherente para {tipo_d}: {imgs_600[0].width()} vs {imgs_300[0].width()}",
+                )
+
+    # 7c: Membrete PNG y Plantilla HTML cifrados en bóveda + bloqueo LFI/SSRF en DocumentoHtmlSeguro
+    img_mem = QImage(120, 120, QImage.Format.Format_ARGB32)
+    img_mem.fill(QColor("#E0F2FE"))
+    ba_mem = QByteArray()
+    buf_mem = QBuffer(ba_mem)
+    buf_mem.open(QIODevice.OpenModeFlag.WriteOnly)
+    img_mem.save(buf_mem, "PNG")
+    buf_mem.close()
+    id_pl_mem = srv_pl.crear_plantilla_membrete(
+        "negocio", "factura", "Membrete Corporativo", bytes(ba_mem), "membrete.png",
+        margen_sup_mm=30, margen_inf_mm=15, margen_izq_mm=12, margen_der_mm=12, mostrar_cabecera_perfil=False,
+    )
+    pl_mem = srv_pl.obtener_plantilla(id_pl_mem)
+    _asegurar(pl_mem is not None and pl_mem["modo"] == "membrete_imagen", "Membrete no persistió en bóveda.")
+    ruta_pdf_mem = dir_v020 / "factura_membrete.pdf"
+    rend.exportar_documento_pdf(
+        ruta_pdf_mem, muestra_doc, perfil_emisor=perfil_neg, plantilla_personalizada=pl_mem
+    )
+    _asegurar(ruta_pdf_mem.read_bytes()[:5] == b"%PDF-", "PDF con membrete PNG inválido.")
+
+    html_ejemplo = generar_plantilla_html_ejemplo("factura") + "<img src='file:///etc/passwd'/><img src='http://127.0.0.1/remoto.png'/>"
+    id_pl_html = srv_pl.crear_plantilla_html("negocio", "factura", "Plantilla HTML Propia", html_ejemplo)
+    pl_html = srv_pl.obtener_plantilla(id_pl_html)
+    doc_seg = construir_documento_html_personalizado(
+        str(pl_html["contenido_texto"]), muestra_doc, perfil_emisor=perfil_neg
+    )
+    _asegurar(
+        doc_seg.loadResource(1, QUrl("file:///etc/passwd")) is None
+        and doc_seg.loadResource(1, QUrl("http://127.0.0.1/remoto.png")) is None,
+        "DocumentoHtmlSeguro no bloqueó file:// o http://.",
+    )
+    _asegurar(
+        doc_seg.registrar_imagen_memoria("skema://logo", img_mem)
+        and doc_seg.loadResource(2, QUrl("skema://logo")) is not None,
+        "DocumentoHtmlSeguro debe permitir recursos registrados bajo skema://.",
+    )
+    ruta_pdf_html = dir_v020 / "factura_html.pdf"
+    rend.exportar_documento_pdf(
+        ruta_pdf_html, muestra_doc, perfil_emisor=perfil_neg, plantilla_personalizada=pl_html
+    )
+    _asegurar(ruta_pdf_html.read_bytes()[:5] == b"%PDF-", "PDF desde plantilla HTML personalizada inválido.")
+
+    # 7d: JWT RS256 OAuth2 con cryptography + parseo Decimal puro de GA4, Search Console y PageSpeed
+    clave_rsa = cr_rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem_priv = clave_rsa.private_bytes(
+        cr_ser.Encoding.PEM, cr_ser.PrivateFormat.PKCS8, cr_ser.NoEncryption()
+    ).decode("utf-8")
+    cred_sa = {
+        "client_email": "bot-seo@proyecto-demo.iam.gserviceaccount.com",
+        "private_key": pem_priv,
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "private_key_id": "kid-demo-1",
+    }
+    jwt_str, exp_jwt = construir_jwt_rs256_google(cred_sa)
+    partes_jwt = jwt_str.split(".")
+    _asegurar(len(partes_jwt) == 3 and isinstance(exp_jwt, int), "Estructura JWT RS256 inválida.")
+    firma_bytes = base64.urlsafe_b64decode(partes_jwt[2] + "=" * ((4 - len(partes_jwt[2]) % 4) % 4))
+    clave_rsa.public_key().verify(
+        firma_bytes,
+        f"{partes_jwt[0]}.{partes_jwt[1]}".encode("ascii"),
+        cr_pad.PKCS1v15(),
+        cr_hashes.SHA256(),
+    )
+
+    # Verificar secretos de Google cifrados en bóveda y ausentes de ajustes.json
+    ConfiguracionWebSeo.guardar_secretos_en_boveda(
+        gb_v, "https://fdc.local/", json.dumps(cred_sa), "123456789", "https://fdc.local/", "AIza-prueba-boveda"
+    )
+    _asegurar(
+        "AIza-prueba-boveda" not in (dir_v020 / "ajustes_v020.json").read_text(encoding="utf-8"),
+        "La clave API de Google jamás debe escribirse en ajustes.json.",
+    )
+
+    # Parseo sin ningún float en GA4, Search Console y PageSpeed
+    def _contiene_float(obj: object) -> bool:
+        if type(obj).__name__ == "float":
+            return True
+        if isinstance(obj, dict):
+            return any(_contiene_float(v) for v in obj.values())
+        if isinstance(obj, (list, tuple)):
+            return any(_contiene_float(v) for v in obj)
+        return False
+
+    res_rt = parsear_ga4_tiempo_real(cargar_json_decimal('{"totals":[{"metricValues":[{"value":"14"},{"value":"37"}]}],"rows":[{"dimensionValues":[{"value":"/inicio"}],"metricValues":[{"value":"9"},{"value":"20"}]}]}'))
+    res_hist = parsear_ga4_historico(cargar_json_decimal('{"rows":[{"dimensionValues":[{"value":"/blog/linux"},{"value":"Guía Linux"}],"metricValues":[{"value":"420"},{"value":"310"}]}]}'))
+    res_gsc = parsear_search_console(cargar_json_decimal('{"rows":[{"keys":["finanzas linux"],"clicks":85,"impressions":1900,"ctr":0.0447368,"position":4.62}]}'))
+    res_psi = parsear_pagespeed(cargar_json_decimal('{"lighthouseResult":{"categories":{"seo":{"score":0.92},"performance":{"score":0.87}},"audits":{"meta-description":{"title":"Meta description","score":0.0}}}}'))
+    for bloque_seo in (res_rt, res_hist, res_gsc, res_psi):
+        _asegurar(not _contiene_float(bloque_seo), f"Se coló un float en respuesta SEO: {bloque_seo}")
+    _asegurar(
+        res_rt["usuarios_activos"] == 14
+        and res_hist["total_vistas"] == 420
+        and res_gsc["filas"][0]["ctr_pct"] == Decimal("4.47")
+        and res_gsc["posicion_media"] == Decimal("4.62")
+        and res_psi["puntaje_seo"] == 92
+        and res_psi["puntaje_rendimiento"] == 87,
+        f"Métricas SEO parseadas inesperadas: rt={res_rt}, gsc={res_gsc}, psi={res_psi}",
+    )
+
+    gb_v.bloquear_boveda()
+    print("OK [11/11]: v0.2.0 migración cifrada, documentos/plantillas 5x5 300/600 DPI, HTML seguro, Kanban, voz, actualizaciones y Web/SEO RS256.")
+
+
 def main() -> None:
     base_tmp = Path(tempfile.mkdtemp(prefix="fdc_skema_prueba_nucleo_"))
 
@@ -1233,6 +1945,7 @@ def main() -> None:
         _bloque_archivos_y_reportes(base_tmp, gestor_bd, sarch, sa, ids)
         _bloque_red_ia_e_ipc(base_tmp, gestor_bd, ajustes, sf, sa)
         _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp)
+        _bloque_v020_nucleo_integral(base_tmp)
         # Verificar purga segura con respaldo previo cifrado conservando 2FA TOTP
         secreto_purga = generar_secreto_totp()
         gestor_bd.activar_totp(secreto_purga)
@@ -1248,6 +1961,9 @@ def main() -> None:
         )
         estado_post = gestor_bd.resumen_estado_tablas()
         for tabla_op in (
+            "tablero_kanban",
+            "documentos_lineas",
+            "documentos",
             "cuentas",
             "categorias",
             "contactos",

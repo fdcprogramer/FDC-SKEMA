@@ -1,0 +1,283 @@
+================================================================================
+RADIOGRAFÍA COMPLETA DE LA APLICACIÓN — FDC-SKEMA (v0.2.0)
+================================================================================
+Desarrollador: FDC Electronics Software (fdcprogramer)
+Licencia: GNU GPLv3 (Código abierto)
+Repositorio: https://github.com/fdcprogramer/FDC-SKEMA
+Plataforma actual: Linux x86_64 (Wayland / KDE Plasma 6 y X11)
+Stack técnico: Python 3.13+, PySide6 (Qt 6.12), SQLite, cryptography, segno
+Dependencias externas adicionales: CERO (biblioteca estándar de Python 3.13)
+
+--------------------------------------------------------------------------------
+1. PROPÓSITO, IDENTIDAD Y PRINCIPIOS DE DISEÑO
+--------------------------------------------------------------------------------
+- Unifica en una sola suite local y privada:
+  1) Widget Flotante de Calendario y Agenda Diaria sobre el escritorio
+  2) Finanzas Personales
+  3) Contabilidad y Operación de Negocio / Empresa (PyME)
+  4) Calculadora Contable Profesional (Decimal puro)
+  5) Evaluador Bancario de Capacidad de Endeudamiento (DTI / DSCR)
+  6) Bóveda Cifrada Local Modo Búnker (sin nube obligatoria ni suscripciones)
+
+- Precisión matemática absoluta:
+  - CERO float() y CERO eval() en todo el código fuente.
+  - Todos los montos, tasas, impuestos, descuentos, presupuestos y existencias
+    se guardan como TEXT en SQLite y se operan en Python con Decimal
+    (ROUND_HALF_UP).
+
+- Multi-idioma nativo y en vivo (GestorIdioma):
+  - Modos: Automático del sistema, Español e English.
+  - Traduce toda la interfaz en tiempo real (widget, espacio de trabajo,
+    gráficos QPainter, diálogos, bandeja del sistema) sin reiniciar y sin
+    modificar jamás los datos propios del usuario.
+
+- 5 modos de apariencia viva (GestorTemas):
+  - sistema (predeterminado: lee en vivo QApplication.palette(), acento de KDE
+    Plasma / kdeglobals y Kvantum).
+  - claro, oscuro, alto_contraste y personalizado (con QColorDialog).
+  - Efecto cristal translúcido opcional con nivel de opacidad regulable.
+
+--------------------------------------------------------------------------------
+2. EXPERIENCIA DE ESCRITORIO, CAPAS Y FLUJO 100 % POR TECLADO
+--------------------------------------------------------------------------------
+- Dos modos de presencia:
+  1) Modo Widget Flotante (por defecto): calendario cristal fijado al fondo del
+     escritorio (keepBelow, nunca tapa las ventanas abiertas). Recuerda siempre
+     su monitor y esquina exacta incluso en KWin 6 Wayland con múltiples
+     monitores y escalado fraccional.
+  2) Modo Oculto: proceso residente invisible en segundo plano, invocable al
+     instante con atajo global o desde la bandeja del sistema.
+
+- Exclusividad visual:
+  - Al abrir el Espacio de Trabajo (Personal o Negocio/Empresa), el widget
+    flotante se oculta automáticamente; al replegar con Esc o cerrar la
+    ventana, el widget reaparece exactamente en su esquina original.
+
+- Atajos globales del sistema (KDE KGlobalAccel / xdg-desktop-portal / IPC):
+  - Ctrl+Alt+A : Mostrar / ocultar agenda o replegar.
+  - Ctrl+Alt+S : Traer widget (o Espacio de Trabajo) ENCIMA de todas las
+                 ventanas y enfocar directamente la cuadrícula de días.
+  - Ctrl+Alt+F : Guardar pendientes, cerrar Espacio de Trabajo y devolver el
+                 widget AL FONDO del escritorio.
+  - Ctrl+Alt+1 : Abrir o cambiar a ámbito Personal (soporta NumPad y AltGr).
+  - Ctrl+Alt+2 : Abrir o cambiar a ámbito Negocio/Empresa (NumPad y AltGr).
+  - Esc        : Autoguardar notas, cerrar Espacio de Trabajo o plegar el
+                 itinerario lateral.
+
+- Instancia única IPC (socket Unix 0600 en $XDG_RUNTIME_DIR/fdc-skema.sock):
+  - Banderas CLI: --alternar-agenda, --traer-frente, --enviar-fondo,
+    --plegar-agenda, --abrir-personal, --abrir-negocio, --bloquear-boveda,
+    --version, --ayuda.
+
+--------------------------------------------------------------------------------
+3. PUERTA DE ENTRADA: WIDGET FLOTANTE DE CALENDARIO Y AGENDA
+--------------------------------------------------------------------------------
+- Cabecera:
+  - Título del periodo (Mes/Año), botones < Hoy >, alternador de capa encima/
+    fondo, botón de itinerario lateral y engranaje de Configuración.
+
+- 3 vistas navegables con ratón o 100 % con flechas del teclado:
+  - Días (flechas, PageUp/PageDown, Home, Enter/Espacio, Alt+flechas)
+  - Meses (matriz 4x3)
+  - Años (matriz 4x3)
+
+- Semáforo de indicadores visuales por día:
+  - Color acento : Tareas registradas.
+  - Verde        : Eventos / citas.
+  - Púrpura      : Fechas conmemorativas o festivos regionales.
+  - Ámbar        : Pagos fijos, cortes de deuda o movimientos pendientes.
+  - Rojo         : Compromisos financieros vencidos.
+
+- Itinerario lateral horario de altura fija:
+  - Se despliega lateralmente ampliando únicamente el ancho (mantiene intacta
+    la altura actual con QScrollArea de 00:00 a 23:00 configurable).
+  - Reencuadre multimonitor inteligente en KWin Wayland y X11 para no salirse
+    jamás por los bordes del monitor.
+  - Captura rápida integrada: Tarea, Evento o Fecha (título + horas + Enter).
+  - Acordeón en línea: clic sobre cualquier actividad la expande en su sitio
+    para editar hora, aviso, notas o eliminar sin ventanas emergentes.
+  - Barra de acciones rápidas al pasar el cursor (Hover):
+    * ✓ Listo / ↺ Reabrir / ✓ Liquidar (para tareas y movimientos pendientes)
+    * ↷ Posponer (+1 hora, Mañana, +3 días, Próx. semana o fecha/hora exacta)
+    * ✕ Eliminar (borra actividad o descarta la ocurrencia del compromiso)
+
+- Base del widget:
+  - Resumen del día + botones separados Personal y Negocio/Empresa (muestra
+    solo los ámbitos habilitados en Configuración).
+
+--------------------------------------------------------------------------------
+4. VENTANA DE ESPACIO DE TRABAJO (2 ZONAS MAESTRAS CON QSPLITTER)
+--------------------------------------------------------------------------------
+Todas las divisiones internas (horizontales y verticales, incluidos los
+gráficos) son QSplitter reales arrastrables (6 px de agarre) cuyas proporciones
+se guardan automáticamente en ajustes.json.
+
+4.1 CABECERA SUPERIOR DEL ESPACIO DE TRABAJO
+- Botones separados Personal / Negocio (o Empresa).
+- Insignia de identidad con foto/avatar (Personal) o logo/razón social (Negocio)
+  que abre directamente el Centro de Configuración.
+- Visor superior en vivo de 3 monedas elegidas por el usuario, cotizadas en la
+  moneda base del ámbito activo (ej. valor en Bs. de 1 USD, 1 EUR y 1 USDT).
+  Al hacer clic abre el Conversor Mundial Multimoneda (160+ divisas + cripto
+  con conversión simultánea al escribir cualquier monto).
+- Barra de pestañas con navegación directa por teclado (Ctrl+1 ... Ctrl+9).
+
+4.2 ZONA IZQUIERDA (~70 %) — MÓDULOS CONTABLES Y FINANCIEROS
+
+  [1] Resumen Financiero (Ctrl+1)
+      - 6 tarjetas métricas en Decimal: Ingresos del mes, Gastos del mes,
+        Flujo neto, Liquidez en cuentas, Patrimonio neto, y Salud 50/30/20
+        (en Personal) o Balance de Impuestos (en Negocio).
+      - Gráficos vectoriales nativos (QPainter antialias, con QSplitter):
+        * Ejecución del presupuesto mensual por categoría.
+        * Gastos por categoría vs. presupuesto asignado.
+        * Liquidez por cuenta en doble barra lateral compacta (actual/inicial).
+        * Comparativa Ingresos vs. Gastos de los últimos 6 meses.
+      - Tabla de saldos reales por cuenta (cálculo SQL O(1) sin N+1).
+      - Panel de alertas vivas (pendientes por cobrar/pagar, stock bajo mínimo,
+        pagos fijos próximos, cortes de deuda y metas).
+
+  [2] Movimientos / Movimientos y Operación (Ctrl+2)
+      - Libro diario completo: Ingresos, Gastos y Transferencias multimoneda
+        limpias (las transferencias internas jamás inflan ingresos ni gastos).
+      - CampoMontoContable: separador de miles con punto y coma decimal
+        (1.000.000,00), decimales configurables de 0 a 6 y desplazamiento
+        automático de centavos.
+      - Estados pagado y pendiente, botón Liquidar pendiente y abonos parciales.
+      - Impuesto %, descuento %, medio de pago, referencia, etiqueta, creación
+        rápida de categorías al vuelo (+), contacto e inventario vinculado
+        (ajuste atómico de existencias).
+      - Filtros combinados por tipo, estado, cuenta, categoría, fechas y texto.
+
+  [3] Cuentas y Presupuestos / Cuentas e Impuestos (Ctrl+3)
+      - Monedas 100 % libres: crear, editar, marcar principal, eliminar o
+        activar desde catálogo mundial de 160+ divisas y criptomonedas.
+      - Cuentas: efectivo, banco, ahorro, tarjeta, billetera, inversión, por
+        cobrar/pagar, con moneda propia y edición completa.
+      - Categorías libres: nombre, flujo, grupo presupuestario, moneda propia,
+        tope mensual y recurrencia real (ninguna, mensual, quincenal, semanal,
+        bimestral, trimestral, anual) proyectada automáticamente en agenda.
+
+  [4] Estados de Cuenta (Ctrl+4)
+      - Vista detallada por cuenta individual con rango de fechas y pendientes.
+      - Tarjetas de Saldo apertura, Entradas (+), Salidas (-), Saldo cierre y
+        estado de conciliación.
+      - Tabla con Saldo corrido línea a línea y casilla de Conciliación
+        bancaria (✓), calculadora de diferencia vs. saldo del banco y asiento
+        de ajuste automático.
+      - Descarga de Plantilla CSV oficial, Importación CSV a la cuenta,
+        Exportación CSV de la cuenta o global (protegida contra CSV Formula
+        Injection) y Exportación de Estado de Cuenta en PDF con foto/logo.
+
+  [5] Contactos e Inventario (exclusiva de Negocio/Empresa, Ctrl+5)
+      - Directorio de clientes, proveedores y contactos mixtos (documento
+        fiscal, teléfono, correo, dirección, notas).
+      - Inventario dual separado en Productos y Materiales: SKU, unidad, costo,
+        precio venta, moneda, proveedor, existencia actual y mínima, alertas
+        de reposición y valoración total (costo, venta, margen esperado).
+
+  [6] Metas, Deudas y Patrimonio / Obligaciones y Patrimonio (Ctrl+5 / Ctrl+6)
+      - Metas de ahorro con objetivo, acumulado, fecha límite y abonos rápidos.
+      - Deudas: saldo, tasa anual %, pago mínimo, día de corte y abono directo.
+      - Simulador matemático de deudas en 3 estrategias comparando meses e
+        intereses totales: Pago Mínimo vs. Avalancha vs. Bola de Nieve.
+      - Patrimonio Neto: activos y pasivos consolidados con liquidez en cuentas.
+
+  [7] Capacidad de Endeudamiento (Ctrl+6 Personal / Ctrl+7 Negocio)
+      - Evaluador con metodología bancaria real:
+        * Personal: DTI (Debt-to-Income) en 3 perfiles (Conservador 25 %,
+          Consumo/Vehículo 35 %, Hipotecario 40 %).
+        * Negocio: DSCR (Debt Service Coverage Ratio) en 3 perfiles
+          (Conservador 1.50x, Comercial 1.25x, Expansión 1.15x).
+      - Calcula cuota máxima adicional sostenible, capital máximo financiable
+        (amortización francesa), dictamen (Viable / Ajustado / No viable) y
+        tabla comparativa automática en 6 plazos (12, 24, 36, 48, 60, 120 m).
+
+  [8] Reportes y Datos + Asistente IA (Ctrl+7 Personal / Ctrl+8-9 Negocio)
+      - Reportes PDF imprimibles (Resumen Ejecutivo y Libro de Movimientos)
+        con encabezado de identidad personal o logo/datos fiscales del negocio.
+      - Importación/Exportación CSV con deduplicación SHA-256.
+      - Importación/Exportación de Agenda .ics (iCalendar RFC 5545 con UID y
+        DTSTAMP en UTC terminado en Z).
+      - Respaldo y Restauración SQLite en caliente sin cerrar la bóveda en RAM.
+      - Gestión tabular completa de Agenda.
+      - Panel Asistente IA (solo visible si el usuario activa algún permiso).
+
+4.3 ZONA DERECHA (~30 %) — COLUMNA TEMPORAL Y CALCULADORA CONTABLE
+- Mitad superior:
+  - Calendario navegador sincronizado (7 columnas completas sin recortes).
+  - Panel Asuntos del día con tarjetas autoajustables y barra hover
+    (Completar/Liquidar, Posponer, Eliminar).
+- Mitad inferior:
+  - Notas rápidas del día con autoguardado automático en SQLite.
+  - Calculadora Contable Profesional (Decimal puro, sin eval/float):
+    * Aritmética, paréntesis, potencia (^), raíz (√), logaritmo (ln).
+    * Porcentaje contable contextual (ej. 1250 + 16%).
+    * Botones contables dedicados: +Imp, -Imp, Margen, Δ%, Cuota francesa.
+    * Memorias MC/MR/M+/M-, Gran Total (GT), selector de decimales, cinta de
+      auditoría contable y botones Copiar / A notas / Limpiar.
+
+--------------------------------------------------------------------------------
+5. CENTRO DE CONFIGURACIÓN (6 SECCIONES)
+--------------------------------------------------------------------------------
+1. General:
+   - Idioma (Automático / Español / English), ámbitos habilitados, modo de
+     presencia, icono de bandeja, inicio automático con la sesión, decimales
+     globales (0..6), atajos editables, rango horario, país ISO-2 para festivos
+     y Purga segura para empezar desde cero (con respaldo cifrado previo).
+2. Personal:
+   - Perfil personal (nombre, documento, contacto y foto), moneda base y CRUD
+     rápido con edición directa de cuentas y categorías personales.
+3. Negocio:
+   - Etiqueta (Negocio/Empresa), perfil comercial (razón social, RIF/NIT,
+     contacto y logo), moneda operativa, impuesto %, umbral de stock, mes
+     fiscal y CRUD rápido con edición directa de cuentas y categorías.
+4. Apariencia:
+   - 5 temas en vivo, efecto cristal, opacidad y colores personalizados.
+5. Integración:
+   - Interruptor maestro Permitir conexión a Internet (apagado por defecto).
+   - Portales separados Fiat (Global 200+, BCV Venezuela, Paralelo Venezuela,
+     Open ER-API, BCE Frankfurter, URL personalizada) y Cripto (Global Cripto,
+     USDT Venezuela, CoinGecko, URL tipo Binance o ninguno), 3 monedas del
+     visor superior y sincronización periódica asíncrona en QThreadPool.
+   - Motor IA local (Ollama/Basalt) o remoto (OpenAI JSON), clave API cifrada
+     en bóveda y 3 interruptores independientes apagados por defecto (Análisis
+     solo agregados numéricos, Agenda solo JSON validado, Notificaciones).
+6. Seguridad Modo Búnker:
+   - Activación de bóveda cifrada, cambio de contraseña maestra, bloqueo manual
+     y por inactividad, 2FA TOTP (RFC 6238) con QR PNG en memoria.
+
+--------------------------------------------------------------------------------
+6. SEGURIDAD MODO BÚNKER Y ARQUITECTURA DE DATOS (AUDITADA 11/11)
+--------------------------------------------------------------------------------
+- Endurecimiento Linux: os.umask(0o077) y PR_SET_DUMPABLE = 0.
+- Cifrado de bóveda: Argon2id (64 MiB, 3 iteraciones, 4 carriles) + AES-256-GCM
+  (nonce aleatorio 12 bytes) + escritura atómica (0600 + flush + os.fsync en
+  archivo temporal y directorio contenedor).
+- Regla anti-WAL en RAM: conexión única persistente :memory: en RAM serializada
+  y cifrada tras cada escritura confirmada; limpieza total de RAM al bloquear.
+- Protección anti-fuerza bruta: backoff progresivo (2 s / 5 s / 10 s) y
+  re-bloqueo automático tras 5 códigos 2FA TOTP inválidos.
+- Compuerta HTTP endurecida: lectura acotada a 2 MiB, máximo 3 redirecciones
+  3xx con revalidación http/https y bloqueo de IPs link-local/metadatos.
+- 12 tablas SQLite (FOREIGN KEYS = ON) con migración segura sin pérdida:
+  1. monedas                7. metas_ahorro
+  2. cuentas                8. deudas
+  3. categorias             9. elementos_patrimonio
+  4. contactos             10. eventos_agenda
+  5. inventario            11. notas_cuaderno
+  6. movimientos           12. configuracion_segura
+
+--------------------------------------------------------------------------------
+7. EMPAQUETADO Y CI/CD ACTUAL
+--------------------------------------------------------------------------------
+- Empaquetado reproducible con Python 3.13 autocontenido y Qt 6 podado por
+  clausura DT_NEEDED:
+  * .deb (Debian/Ubuntu/Kubuntu/Mint/KDE neon)
+  * .AppImage Tipo 2 con runtime ELF64 propio sin dependencia de libfuse2
+  * .tar.gz portable + .whl + SHA256SUMS.txt
+- Automatización en GitHub Actions:
+  * Auditoría AST (cero eval/float), compileall, pruebas núcleo (10/10) y UI
+    offscreen (14/14), empaquetado Linux, publicación de GitHub Releases y
+    portal HTML5 estático en GitHub Pages.
+================================================================================

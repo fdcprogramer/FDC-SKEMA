@@ -385,6 +385,22 @@ class ServicioAgenda:
         nueva_fecha_txt = _normalizar_texto_fecha(nueva_fecha)
         if compromiso.origen == "movimiento_pendiente":
             with self.gestor_bd.conectar() as conexion:
+                doc_vinc = conexion.execute(
+                    """
+                    SELECT id FROM documentos
+                    WHERE movimiento_id = ? AND estado NOT IN ('anulado', 'pagado')
+                    LIMIT 1;
+                    """,
+                    (int(compromiso.id_referencia),),
+                ).fetchone()
+            if doc_vinc is not None:
+                from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+
+                ServicioDocumentos(self.gestor_bd).aplazar_documento(
+                    int(doc_vinc["id"]), nueva_fecha_txt
+                )
+                return
+            with self.gestor_bd.conectar() as conexion:
                 conexion.execute(
                     """
                     UPDATE movimientos
@@ -1016,6 +1032,26 @@ class ServicioAgenda:
             self._acumular_indicadores_pospuestos_mes(
                 conexion, inicio_mes, fin_mes, hoy, ambito_limpio, ajustes_comp, indicadores, claves_contadas
             )
+            sql_docs = """
+                SELECT fecha_compromiso
+                FROM documentos
+                WHERE fecha_compromiso BETWEEN ? AND ?
+                  AND estado IN ('por_confirmar', 'pendiente', 'aplazado')
+            """
+            params_docs: list[object] = [inicio_mes, fin_mes]
+            if ambito_limpio:
+                sql_docs += " AND ambito = ?"
+                params_docs.append(ambito_limpio)
+            for fila_doc in conexion.execute(sql_docs, params_docs).fetchall():
+                try:
+                    f_doc = date.fromisoformat(str(fila_doc["fecha_compromiso"])[:10])
+                except ValueError:
+                    continue
+                casilla = indicadores.setdefault(f_doc.day, IndicadorDiaMes())
+                if f_doc < hoy:
+                    casilla.total_vencidos += 1
+                else:
+                    casilla.total_pendientes += 1
 
         return indicadores
 

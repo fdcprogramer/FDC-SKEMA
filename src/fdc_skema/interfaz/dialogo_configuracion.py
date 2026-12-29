@@ -6,8 +6,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShowEvent
+from PySide6.QtCore import QEvent, QObject, QStandardPaths, QThreadPool, QTime, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +41,9 @@ from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.componentes.identidad_perfil import (
     generar_pixmap_identidad,
     importar_imagen_perfil,
+)
+from fdc_skema.interfaz.componentes.panel_config_plantillas import (
+    PanelConfiguracionPlantillasAmbito,
 )
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import DialogoTasasConversorMundial
 from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
@@ -85,6 +90,14 @@ from fdc_skema.nucleo.seguridad_boveda import (
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 from fdc_skema.nucleo.servicio_ia import ConfiguracionIA
+from fdc_skema.nucleo.servicio_web_seo import (
+    AVISO_CANDADO_INTERNET,
+    AVISO_CANDADO_MODELO_IA,
+    ConfiguracionWebSeo,
+    ServicioWebSeo,
+    TareaConsultaWebSeo,
+    validar_json_cuenta_servicio,
+)
 
 REGIONES_COMUNES = (
     ("VE", "Venezuela (VE)"),
@@ -149,6 +162,8 @@ class DialogoConfiguracion(QDialog):
         self._ruta_imagen_negocio: str = ""
         self._cargando_valores = False
         self._divisores_config: dict[str, QSplitter] = {}
+        self._servicio_voz_prueba: object | None = None
+        self._tarea_prueba_google: TareaConsultaWebSeo | None = None
 
         self.setObjectName("dialogoConfiguracion")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -167,6 +182,8 @@ class DialogoConfiguracion(QDialog):
         self._apariencia = self._crear_apariencia()
         self._integracion = self._crear_integracion()
         self._seguridad = self._crear_seguridad()
+        self._archivo = self._crear_archivo_historico()
+        self._avanzado = self._crear_avanzado()
 
         self.pestanas.addTab(self._general, "General")
         self.pestanas.addTab(self._personal, "Personal")
@@ -174,6 +191,13 @@ class DialogoConfiguracion(QDialog):
         self.pestanas.addTab(self._apariencia, "Apariencia")
         self.pestanas.addTab(self._integracion, "Integración")
         self.pestanas.addTab(self._seguridad, "Seguridad")
+        self.pestanas.addTab(self._archivo, "Archivo Histórico")
+        self.pestanas.addTab(self._avanzado, "Avanzado")
+
+        self.chk_internet.toggled.connect(self._actualizar_candados_avanzado)
+        self.ed_url_ia.textChanged.connect(self._actualizar_candados_avanzado)
+        self.ed_modelo_ia.textChanged.connect(self._actualizar_candados_avanzado)
+        self.ed_clave_api_ia.textChanged.connect(self._actualizar_candados_avanzado)
 
         fila_botones = QHBoxLayout()
         self.etiqueta_aviso_global = QLabel("")
@@ -281,6 +305,15 @@ class DialogoConfiguracion(QDialog):
         fila_repliegue.addWidget(self.ed_atajo_repliegue, 1)
         fila_repliegue.addWidget(btn_reset_repliegue)
 
+        fila_calculadora = QHBoxLayout()
+        self.ed_atajo_calculadora = QKeySequenceEdit()
+        btn_reset_calculadora = QPushButton("Restablecer")
+        btn_reset_calculadora.clicked.connect(
+            lambda: self.ed_atajo_calculadora.setKeySequence(QKeySequence("Ctrl+Alt+C"))
+        )
+        fila_calculadora.addWidget(self.ed_atajo_calculadora, 1)
+        fila_calculadora.addWidget(btn_reset_calculadora)
+
         self.hora_inicio = QSpinBox()
         self.hora_inicio.setRange(0, 23)
         self.hora_inicio.setSuffix(":00 hrs")
@@ -343,6 +376,7 @@ class DialogoConfiguracion(QDialog):
         formulario.addRow("Traer widget encima:", fila_frente)
         formulario.addRow("Enviar widget al fondo:", fila_fondo)
         formulario.addRow("Atajo salir/replegar:", fila_repliegue)
+        formulario.addRow("Saltar a calculadora / panel:", fila_calculadora)
         formulario.addRow("Inicio del itinerario:", fila_hora_inicio)
         formulario.addRow("Fin del itinerario:", fila_hora_fin)
         formulario.addRow("País / región (ISO-2):", fila_region)
@@ -573,6 +607,8 @@ class DialogoConfiguracion(QDialog):
             "apariencia": 3,
             "integracion": 4,
             "seguridad": 5,
+            "archivo": 6,
+            "avanzado": 7,
         }
         indice = mapa.get(str(seccion or "").strip().lower(), 0)
         self.pestanas.setCurrentIndex(indice)
@@ -708,18 +744,28 @@ class DialogoConfiguracion(QDialog):
         form_der.setSpacing(5)
         self.ed_perfil_personal_contacto = QLineEdit()
         self.ed_perfil_personal_contacto.setPlaceholderText("Correo / Teléfono (opcional)")
+        self.ed_perfil_personal_direccion = QLineEdit()
+        self.ed_perfil_personal_direccion.setPlaceholderText("Dirección (opcional)")
         self.moneda_personal = QComboBox()
         self.moneda_personal.setEditable(True)
         form_der.addRow("Contacto:", self.ed_perfil_personal_contacto)
+        form_der.addRow("Dirección:", self.ed_perfil_personal_direccion)
         form_der.addRow("Moneda base:", self.moneda_personal)
 
         fila_perfil.addLayout(form_izq, 1)
         fila_perfil.addLayout(form_der, 1)
         raiz.addWidget(grupo_perfil)
 
+        subpestanas_per = QTabWidget()
         divisor, controles = self._crear_panel_gestion_ambito("personal", "config_personal_divisor")
         self._ctrl_personal = controles
-        raiz.addWidget(divisor, 1)
+        self.panel_plantillas_personal = PanelConfiguracionPlantillasAmbito(
+            "personal", self.gestor_ajustes, self.gestor_bd, self.gestor_temas, parent=panel
+        )
+        self.panel_plantillas_personal.plantillas_modificadas.connect(self.datos_modificados.emit)
+        subpestanas_per.addTab(divisor, "Cuentas y Categorías")
+        subpestanas_per.addTab(self.panel_plantillas_personal, "Plantillas y Formato de Documentos")
+        raiz.addWidget(subpestanas_per, 1)
         return panel
 
     def _crear_negocio(self) -> QWidget:
@@ -758,10 +804,13 @@ class DialogoConfiguracion(QDialog):
         self.ed_perfil_negocio_id = QLineEdit()
         self.ed_perfil_negocio_id.setPlaceholderText("RIF / NIT / RUC / ID fiscal")
         self.ed_perfil_negocio_contacto = QLineEdit()
-        self.ed_perfil_negocio_contacto.setPlaceholderText("Dirección / Teléfono / Correo")
+        self.ed_perfil_negocio_contacto.setPlaceholderText("Teléfono / Correo")
+        self.ed_perfil_negocio_direccion = QLineEdit()
+        self.ed_perfil_negocio_direccion.setPlaceholderText("Dirección fiscal")
         form_izq.addRow("Razón social:", self.ed_perfil_negocio_nombre)
         form_izq.addRow("ID fiscal:", self.ed_perfil_negocio_id)
         form_izq.addRow("Contacto:", self.ed_perfil_negocio_contacto)
+        form_izq.addRow("Dirección fiscal:", self.ed_perfil_negocio_direccion)
 
         form_der = QFormLayout()
         form_der.setSpacing(5)
@@ -788,9 +837,16 @@ class DialogoConfiguracion(QDialog):
         fila_perfil.addLayout(form_der, 1)
         raiz.addWidget(grupo_perfil)
 
+        subpestanas_neg = QTabWidget()
         divisor, controles = self._crear_panel_gestion_ambito("negocio", "config_negocio_divisor")
         self._ctrl_negocio = controles
-        raiz.addWidget(divisor, 1)
+        self.panel_plantillas_negocio = PanelConfiguracionPlantillasAmbito(
+            "negocio", self.gestor_ajustes, self.gestor_bd, self.gestor_temas, parent=panel
+        )
+        self.panel_plantillas_negocio.plantillas_modificadas.connect(self.datos_modificados.emit)
+        subpestanas_neg.addTab(divisor, "Cuentas y Categorías")
+        subpestanas_neg.addTab(self.panel_plantillas_negocio, "Plantillas y Formato de Documentos")
+        raiz.addWidget(subpestanas_neg, 1)
         return panel
 
     # ------------------------------------------------------------------
@@ -922,6 +978,73 @@ class DialogoConfiguracion(QDialog):
         form_ia.addRow(self.chk_ia_agenda)
         form_ia.addRow(self.chk_ia_notificaciones)
         lay.addWidget(grupo_ia)
+
+        grupo_voz = QGroupBox("Asistencia por Voz y Alertas Audibles")
+        form_voz = QFormLayout(grupo_voz)
+        self.chk_voz_habilitada = QCheckBox("Activar asistencia por voz y sonidos")
+        self.chk_voz_dictado = QCheckBox("Dictado rápido de agenda en segundo plano")
+        self.ed_atajo_voz = QKeySequenceEdit()
+        self.chk_voz_confirmacion = QCheckBox("Confirmación sonora y hablada al anotar actividad")
+        self.chk_voz_alertas = QCheckBox("Alertas habladas proactivas")
+        self.spn_voz_anticipacion = QSpinBox()
+        self.spn_voz_anticipacion.setRange(1, 120)
+        self.spn_voz_anticipacion.setSuffix(" min")
+        self.chk_voz_silencio = QCheckBox("Activar Horario Silencioso")
+        self.tm_voz_silencio_ini = QTimeEdit(QTime(21, 0))
+        self.tm_voz_silencio_ini.setDisplayFormat("HH:mm")
+        self.tm_voz_silencio_fin = QTimeEdit(QTime(7, 30))
+        self.tm_voz_silencio_fin.setDisplayFormat("HH:mm")
+        fila_sil = QHBoxLayout()
+        fila_sil.addWidget(self.chk_voz_silencio)
+        fila_sil.addWidget(QLabel("De:"))
+        fila_sil.addWidget(self.tm_voz_silencio_ini)
+        fila_sil.addWidget(QLabel("a:"))
+        fila_sil.addWidget(self.tm_voz_silencio_fin)
+        fila_sil.addStretch(1)
+
+        self.cmb_voz_motor_tts = QComboBox()
+        self.cmb_voz_motor_tts.addItem("QTextToSpeech nativo (speech-dispatcher)", "qt_nativo")
+        self.cmb_voz_motor_tts.addItem("Binario local offline (piper / spd-say)", "cli_local")
+        self.ed_voz_bin_tts = QLineEdit()
+        self.ed_voz_bin_tts.setPlaceholderText("/usr/bin/spd-say o /usr/local/bin/piper")
+        self.btn_explorar_tts = QPushButton("Elegir…")
+        self.btn_explorar_tts.clicked.connect(lambda: self._elegir_binario_voz(self.ed_voz_bin_tts))
+        fila_tts = QHBoxLayout()
+        fila_tts.addWidget(self.ed_voz_bin_tts, 1)
+        fila_tts.addWidget(self.btn_explorar_tts)
+
+        self.cmb_voz_motor_stt = QComboBox()
+        self.cmb_voz_motor_stt.addItem("Binario local offline (whisper-cli / vosk)", "cli_local")
+        self.cmb_voz_motor_stt.addItem("Endpoint HTTP (requiere Internet activo)", "http_remoto")
+        self.ed_voz_bin_stt = QLineEdit()
+        self.ed_voz_bin_stt.setPlaceholderText("/usr/local/bin/whisper-cli")
+        self.btn_explorar_stt = QPushButton("Elegir…")
+        self.btn_explorar_stt.clicked.connect(lambda: self._elegir_binario_voz(self.ed_voz_bin_stt))
+        fila_stt = QHBoxLayout()
+        fila_stt.addWidget(self.ed_voz_bin_stt, 1)
+        fila_stt.addWidget(self.btn_explorar_stt)
+        self.ed_voz_args_stt = QLineEdit()
+        self.ed_voz_args_stt.setPlaceholderText("Argumentos CLI opcionales (lee WAV desde stdin)")
+        self.ed_voz_url_stt = QLineEdit()
+        self.ed_voz_url_stt.setPlaceholderText("https://.../transcribe (solo con Internet activo)")
+        self.btn_probar_voz = QPushButton("Probar sonido y voz")
+        self.btn_probar_voz.clicked.connect(self._probar_sonido_y_voz)
+
+        form_voz.addRow(self.chk_voz_habilitada)
+        form_voz.addRow(self.chk_voz_dictado)
+        form_voz.addRow("Atajo global de comandos por voz (con app minimizada):", self.ed_atajo_voz)
+        form_voz.addRow(self.chk_voz_confirmacion)
+        form_voz.addRow(self.chk_voz_alertas)
+        form_voz.addRow("Anticipación alertas:", self.spn_voz_anticipacion)
+        form_voz.addRow("Horario Silencioso:", fila_sil)
+        form_voz.addRow("Motor TTS:", self.cmb_voz_motor_tts)
+        form_voz.addRow("Binario TTS local:", fila_tts)
+        form_voz.addRow("Motor STT:", self.cmb_voz_motor_stt)
+        form_voz.addRow("Binario STT local:", fila_stt)
+        form_voz.addRow("Argumentos STT:", self.ed_voz_args_stt)
+        form_voz.addRow("URL STT HTTP:", self.ed_voz_url_stt)
+        form_voz.addRow("", self.btn_probar_voz)
+        lay.addWidget(grupo_voz)
         lay.addStretch(1)
 
         area.setWidget(contenedor)
@@ -1027,6 +1150,339 @@ class DialogoConfiguracion(QDialog):
         area.setWidget(contenedor)
         raiz.addWidget(area)
         return panel
+
+    # ------------------------------------------------------------------
+    # Sección 7: Archivo Histórico (Kanban archivados)
+    # ------------------------------------------------------------------
+    def _crear_archivo_historico(self) -> QWidget:
+        panel = QWidget()
+        raiz = QVBoxLayout(panel)
+        raiz.setSpacing(8)
+
+        filtros = QHBoxLayout()
+        self.cmb_arch_ambito = QComboBox()
+        self.cmb_arch_ambito.addItem("Todos los ámbitos", "")
+        self.cmb_arch_ambito.addItem("Personal", "personal")
+        self.cmb_arch_ambito.addItem("Negocio", "negocio")
+        self.ed_arch_mes = QLineEdit()
+        self.ed_arch_mes.setPlaceholderText("Mes AAAA-MM (opc.)")
+        self.ed_arch_mes.setFixedWidth(140)
+        self.ed_arch_texto = QLineEdit()
+        self.ed_arch_texto.setPlaceholderText("Buscar por título o detalle…")
+        self.btn_arch_filtrar = QPushButton("Aplicar filtros")
+        self.btn_arch_filtrar.clicked.connect(self._refrescar_archivo_historico)
+        filtros.addWidget(self.cmb_arch_ambito)
+        filtros.addWidget(self.ed_arch_mes)
+        filtros.addWidget(self.ed_arch_texto, 1)
+        filtros.addWidget(self.btn_arch_filtrar)
+        raiz.addLayout(filtros)
+
+        self.tabla_archivo_historico = _crear_tabla_compacta(
+            ["ID", "Ámbito", "Mes", "Título", "Prioridad", "Vínculo", "Archivado el"]
+        )
+        self.tabla_archivo_historico.setColumnHidden(0, True)
+        raiz.addWidget(self.tabla_archivo_historico, 1)
+
+        fila_acc = QHBoxLayout()
+        fila_acc.addStretch(1)
+        self.btn_arch_restaurar = QPushButton("Restaurar al tablero")
+        self.btn_arch_eliminar = QPushButton("Eliminar definitivamente")
+        self.btn_arch_restaurar.clicked.connect(self._restaurar_archivo_historico)
+        self.btn_arch_eliminar.clicked.connect(self._eliminar_archivo_historico)
+        fila_acc.addWidget(self.btn_arch_restaurar)
+        fila_acc.addWidget(self.btn_arch_eliminar)
+        raiz.addLayout(fila_acc)
+        return panel
+
+    def _refrescar_archivo_historico(self) -> None:
+        self.tabla_archivo_historico.setRowCount(0)
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+        servicio = ServicioKanban(self.gestor_bd)
+        filas = servicio.listar_archivo_historico(
+            ambito=str(self.cmb_arch_ambito.currentData() or ""),
+            mes_referencia=self.ed_arch_mes.text().strip(),
+            texto=self.ed_arch_texto.text().strip(),
+        )
+        for item in filas:
+            i = self.tabla_archivo_historico.rowCount()
+            self.tabla_archivo_historico.insertRow(i)
+            vinculos = []
+            if item.get("contacto_nombre"):
+                vinculos.append(str(item["contacto_nombre"]))
+            if item.get("documento_correlativo"):
+                vinculos.append(f"#{item['documento_correlativo']}")
+            vals = (
+                str(item["id"]),
+                str(item["ambito"]).capitalize(),
+                str(item["mes_referencia"]),
+                str(item["titulo"]),
+                str(item["prioridad"]).capitalize(),
+                " · ".join(vinculos),
+                str(item["fecha_archivado"]),
+            )
+            for col, txt in enumerate(vals):
+                self.tabla_archivo_historico.setItem(i, col, QTableWidgetItem(txt))
+
+    def _id_archivo_seleccionado(self) -> int | None:
+        fila = self.tabla_archivo_historico.currentRow()
+        if fila < 0:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona un registro archivado.")
+            return None
+        return int(self.tabla_archivo_historico.item(fila, 0).text())
+
+    def _restaurar_archivo_historico(self) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        tid = self._id_archivo_seleccionado()
+        if tid is None:
+            return
+        from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+        ServicioKanban(self.gestor_bd).restaurar_tarjeta(tid)
+        self._refrescar_archivo_historico()
+        self.datos_modificados.emit()
+
+    def _eliminar_archivo_historico(self) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        tid = self._id_archivo_seleccionado()
+        if tid is None:
+            return
+        from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+        ServicioKanban(self.gestor_bd).eliminar_tarjeta_definitivamente(tid)
+        self._refrescar_archivo_historico()
+        self.datos_modificados.emit()
+
+    # ------------------------------------------------------------------
+    # Sección 8: Avanzado (Sitio Web y SEO bajo Candados de Internet e IA)
+    # ------------------------------------------------------------------
+    def _crear_avanzado(self) -> QWidget:
+        panel = QWidget()
+        raiz = QVBoxLayout(panel)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        contenedor = QWidget()
+        lay = QVBoxLayout(contenedor)
+
+        self.lbl_banner_candado_internet = QLabel(AVISO_CANDADO_INTERNET)
+        self.lbl_banner_candado_internet.setWordWrap(True)
+        self.lbl_banner_candado_internet.setStyleSheet(
+            "font-weight: 600; color: #F59E0B; padding: 6px; border: 1px solid #F59E0B; border-radius: 4px;"
+        )
+        lay.addWidget(self.lbl_banner_candado_internet)
+
+        self.lbl_estado_ia_avanzado = QLabel(AVISO_CANDADO_MODELO_IA)
+        self.lbl_estado_ia_avanzado.setWordWrap(True)
+        self.lbl_estado_ia_avanzado.setStyleSheet("font-size: 11px;")
+        lay.addWidget(self.lbl_estado_ia_avanzado)
+
+        grupo_seo = QGroupBox("Monitoreo de Sitio Web y SEO (Google Analytics 4, Search Console y PageSpeed)")
+        form = QFormLayout(grupo_seo)
+        self.chk_web_seo_habilitado = QCheckBox(
+            'Activar monitoreo de Sitio Web y mostrar pestaña "Sitio Web y SEO"'
+        )
+        self.ed_seo_url_sitio = QLineEdit()
+        self.ed_seo_url_sitio.setPlaceholderText("https://midominio.com/")
+
+        self.txt_seo_credencial_json = QPlainTextEdit()
+        self.txt_seo_credencial_json.setMaximumHeight(92)
+        self.txt_seo_credencial_json.setPlaceholderText(
+            "Pega aquí el JSON de Cuenta de Servicio de Google Cloud o usa 'Cargar JSON…' (se cifra en bóveda)"
+        )
+        self.txt_seo_credencial_json.textChanged.connect(self._refrescar_correo_sa)
+
+        fila_sa = QHBoxLayout()
+        self.btn_cargar_json_sa = QPushButton("Cargar JSON…")
+        self.btn_copiar_email_sa = QPushButton("Copiar correo de servicio")
+        self.lbl_seo_client_email = QLabel("Cuenta de servicio: sin cargar")
+        self.lbl_seo_client_email.setStyleSheet("font-size: 11px;")
+        self.btn_cargar_json_sa.clicked.connect(self._cargar_archivo_json_sa)
+        self.btn_copiar_email_sa.clicked.connect(self._copiar_correo_sa)
+        fila_sa.addWidget(self.btn_cargar_json_sa)
+        fila_sa.addWidget(self.btn_copiar_email_sa)
+        fila_sa.addWidget(self.lbl_seo_client_email, 1)
+
+        self.ed_seo_ga4_id = QLineEdit()
+        self.ed_seo_ga4_id.setPlaceholderText("ID numérico de propiedad GA4 (ej. 123456789)")
+        self.ed_seo_gsc_site = QLineEdit()
+        self.ed_seo_gsc_site.setPlaceholderText("https://midominio.com/ o sc-domain:midominio.com")
+        self.ed_seo_api_key = QLineEdit()
+        self.ed_seo_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_seo_api_key.setPlaceholderText("Opcional: API Key de Google para PageSpeed Insights v5 (cifrada en bóveda)")
+
+        fila_int = QHBoxLayout()
+        self.spn_seo_intervalo = QSpinBox()
+        self.spn_seo_intervalo.setRange(1, 1440)
+        self.spn_seo_intervalo.setSuffix(" min")
+        self.spn_seo_intervalo.setFixedWidth(110)
+        self.btn_probar_conexion_google = QPushButton("Probar conexión con Google")
+        self.btn_probar_conexion_google.clicked.connect(self._probar_conexion_google)
+        self.lbl_resultado_prueba_google = QLabel("")
+        self.lbl_resultado_prueba_google.setWordWrap(True)
+        self.lbl_resultado_prueba_google.setStyleSheet("font-size: 11px;")
+        fila_int.addWidget(self.spn_seo_intervalo)
+        fila_int.addWidget(self.btn_probar_conexion_google)
+        fila_int.addWidget(self.lbl_resultado_prueba_google, 1)
+
+        form.addRow(self.chk_web_seo_habilitado)
+        form.addRow("URL del Sitio Web:", self.ed_seo_url_sitio)
+        form.addRow("Cuenta de Servicio (JSON):", self.txt_seo_credencial_json)
+        form.addRow("", fila_sa)
+        form.addRow("GA4 Property ID:", self.ed_seo_ga4_id)
+        form.addRow("Search Console (siteUrl):", self.ed_seo_gsc_site)
+        form.addRow("API Key PageSpeed:", self.ed_seo_api_key)
+        form.addRow("Intervalo / Prueba:", fila_int)
+        lay.addWidget(grupo_seo)
+        lay.addStretch(1)
+
+        area.setWidget(contenedor)
+        raiz.addWidget(area, 1)
+        return panel
+
+    def _actualizar_candados_avanzado(self) -> None:
+        internet_activo = self.chk_internet.isChecked()
+        self.lbl_banner_candado_internet.setVisible(not internet_activo)
+        self.chk_web_seo_habilitado.setEnabled(internet_activo)
+        self.btn_probar_conexion_google.setEnabled(internet_activo)
+        if not internet_activo:
+            self.lbl_estado_ia_avanzado.setText(AVISO_CANDADO_INTERNET)
+            return
+        url_ia = self.ed_url_ia.text().strip()
+        modelo_ia = self.ed_modelo_ia.text().strip()
+        if url_ia and modelo_ia:
+            self.lbl_estado_ia_avanzado.setText(
+                f"Modelo IA listo para análisis SEO: {modelo_ia}"
+            )
+        else:
+            self.lbl_estado_ia_avanzado.setText(AVISO_CANDADO_MODELO_IA)
+
+    def _refrescar_correo_sa(self) -> None:
+        texto = self.txt_seo_credencial_json.toPlainText().strip()
+        if not texto:
+            self.lbl_seo_client_email.setText("Cuenta de servicio: sin cargar")
+            return
+        try:
+            datos = validar_json_cuenta_servicio(texto)
+            self.lbl_seo_client_email.setText(
+                f"{datos['client_email']} (dar permiso de Lectura en GA4 y Search Console)"
+            )
+        except ValueError as error:
+            self.lbl_seo_client_email.setText(str(error))
+
+    def _cargar_archivo_json_sa(self) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self,
+            "Seleccionar JSON de Cuenta de Servicio de Google",
+            str(Path.home()),
+            "JSON (*.json)",
+            options=QFileDialog.Option.DontUseNativeDialog,
+        )
+        if not ruta:
+            return
+        try:
+            contenido = Path(ruta).read_text(encoding="utf-8")
+            validar_json_cuenta_servicio(contenido)
+            self.txt_seo_credencial_json.setPlainText(contenido)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _copiar_correo_sa(self) -> None:
+        texto = self.txt_seo_credencial_json.toPlainText().strip()
+        if not texto:
+            return
+        try:
+            datos = validar_json_cuenta_servicio(texto)
+            portapapeles = QGuiApplication.clipboard()
+            if portapapeles is not None:
+                portapapeles.setText(datos["client_email"])
+            self.lbl_resultado_prueba_google.setText("Correo de cuenta de servicio copiado.")
+        except ValueError as error:
+            QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _probar_conexion_google(self) -> None:
+        if not self.chk_internet.isChecked():
+            QMessageBox.warning(self, "FDC-SKEMA", AVISO_CANDADO_INTERNET)
+            return
+        compuerta = obtener_compuerta_red()
+        compuerta.configurar(True, self._bd_disponible())
+        cfg = ConfiguracionWebSeo(
+            habilitado=True,
+            intervalo_minutos=self.spn_seo_intervalo.value(),
+            url_sitio=self.ed_seo_url_sitio.text().strip(),
+            credencial_sa_json=self.txt_seo_credencial_json.toPlainText().strip(),
+            ga4_property_id=self.ed_seo_ga4_id.text().strip(),
+            gsc_site_url=self.ed_seo_gsc_site.text().strip(),
+            google_api_key=self.ed_seo_api_key.text().strip(),
+        )
+        self.btn_probar_conexion_google.setEnabled(False)
+        self.lbl_resultado_prueba_google.setText("Probando conexión con Google…")
+        tarea = TareaConsultaWebSeo(ServicioWebSeo(compuerta), cfg)
+        self._tarea_prueba_google = tarea
+        tarea.senales.finalizado.connect(self._al_terminar_prueba_google)
+        QThreadPool.globalInstance().start(tarea)
+
+    def _al_terminar_prueba_google(self, datos: object, error: str) -> None:
+        self._tarea_prueba_google = None
+        self._actualizar_candados_avanzado()
+        if error:
+            self.lbl_resultado_prueba_google.setText(f"Error: {error}")
+            return
+        if isinstance(datos, dict):
+            u_rt = int(datos.get("ga4_tiempo_real", {}).get("usuarios_activos", 0))
+            psi = int(datos.get("pagespeed", {}).get("puntaje_seo", 0))
+            self.lbl_resultado_prueba_google.setText(
+                f"Conexión exitosa (Usuarios en vivo: {u_rt} · SEO Lighthouse: {psi}/100)."
+            )
+
+    def _elegir_binario_voz(self, destino: QLineEdit) -> None:
+        ruta, _ = QFileDialog.getOpenFileName(
+            self,
+            "Seleccionar binario ejecutable",
+            "/usr/bin",
+            "Todos los archivos (*)",
+            options=QFileDialog.Option.DontUseNativeDialog,
+        )
+        if ruta:
+            destino.setText(ruta)
+
+    def _cerrar_servicio_voz_prueba(self) -> None:
+        if self._servicio_voz_prueba is not None:
+            cerrar_fn = getattr(self._servicio_voz_prueba, "cerrar", None)
+            if callable(cerrar_fn):
+                cerrar_fn()
+            self._servicio_voz_prueba = None
+
+    def _probar_sonido_y_voz(self) -> None:
+        if self.gestor_bd is None:
+            return
+        from fdc_skema.nucleo.servicio_voz import ServicioVoz
+
+        self._cerrar_servicio_voz_prueba()
+        motor_prev = self.gestor_ajustes.voz_motor_tts
+        ruta_prev = self.gestor_ajustes.voz_ruta_binario_tts
+        self.gestor_ajustes._datos["voz_motor_tts"] = str(
+            self.cmb_voz_motor_tts.currentData() or "qt_nativo"
+        )
+        self.gestor_ajustes._datos["voz_ruta_binario_tts"] = self.ed_voz_bin_tts.text().strip()
+        try:
+            servicio = ServicioVoz(
+                self.gestor_ajustes, self.gestor_bd, obtener_compuerta_red(), self
+            )
+            self._servicio_voz_prueba = servicio
+            resultado = servicio.probar_sonido_y_voz()
+        finally:
+            self.gestor_ajustes._datos["voz_motor_tts"] = motor_prev
+            self.gestor_ajustes._datos["voz_ruta_binario_tts"] = ruta_prev
+        QMessageBox.information(
+            self,
+            "FDC-SKEMA",
+            f"Prueba de asistencia por voz ejecutada (tono: {'sí' if resultado['tono'] else 'sin audio'}, "
+            f"voz: {'sí' if resultado['voz'] else 'sin motor TTS'}).",
+        )
 
     # ------------------------------------------------------------------
     # Carga fiel del estado actual
@@ -1217,6 +1673,7 @@ class DialogoConfiguracion(QDialog):
             self.ed_atajo_frente.setKeySequence(QKeySequence(a.atajo_traer_frente))
             self.ed_atajo_fondo.setKeySequence(QKeySequence(a.atajo_enviar_fondo))
             self.ed_atajo_repliegue.setKeySequence(QKeySequence(a.atajo_repliegue))
+            self.ed_atajo_calculadora.setKeySequence(QKeySequence(a.atajo_calculadora))
 
             inicio, fin = a.rango_itinerario
             self.hora_inicio.setValue(inicio)
@@ -1235,10 +1692,12 @@ class DialogoConfiguracion(QDialog):
             self.ed_perfil_personal_nombre.setText(a.perfil_personal_nombre)
             self.ed_perfil_personal_id.setText(a.perfil_personal_identificacion)
             self.ed_perfil_personal_contacto.setText(a.perfil_personal_contacto)
+            self.ed_perfil_personal_direccion.setText(a.perfil_personal_direccion)
             self._ruta_imagen_personal = a.perfil_personal_imagen
             self.ed_perfil_negocio_nombre.setText(a.perfil_negocio_nombre)
             self.ed_perfil_negocio_id.setText(a.perfil_negocio_identificacion)
             self.ed_perfil_negocio_contacto.setText(a.perfil_negocio_contacto)
+            self.ed_perfil_negocio_direccion.setText(a.perfil_negocio_direccion)
             self._ruta_imagen_negocio = a.perfil_negocio_imagen
             self._actualizar_vista_previa_perfil("personal")
             self._actualizar_vista_previa_perfil("negocio")
@@ -1269,18 +1728,54 @@ class DialogoConfiguracion(QDialog):
             self.chk_ia_analisis.setChecked(a.permiso_ia_analisis)
             self.chk_ia_agenda.setChecked(a.permiso_ia_agenda)
             self.chk_ia_notificaciones.setChecked(a.permiso_ia_notificaciones)
+            self.chk_voz_habilitada.setChecked(a.voz_habilitada)
+            self.chk_voz_dictado.setChecked(a.voz_dictado_habilitado)
+            self.ed_atajo_voz.setKeySequence(QKeySequence(a.atajo_dictar_voz))
+            self.chk_voz_confirmacion.setChecked(a.voz_confirmacion_hablada)
+            self.chk_voz_alertas.setChecked(a.voz_alertas_proactivas)
+            self.spn_voz_anticipacion.setValue(a.voz_minutos_anticipacion)
+            self.chk_voz_silencio.setChecked(a.voz_horario_silencioso_activo)
+            t_ini = QTime.fromString(a.voz_silencio_inicio, "HH:mm")
+            t_fin = QTime.fromString(a.voz_silencio_fin, "HH:mm")
+            self.tm_voz_silencio_ini.setTime(t_ini if t_ini.isValid() else QTime(21, 0))
+            self.tm_voz_silencio_fin.setTime(t_fin if t_fin.isValid() else QTime(7, 30))
+            self._seleccionar_en_combo_por_dato(self.cmb_voz_motor_tts, a.voz_motor_tts)
+            self.ed_voz_bin_tts.setText(a.voz_ruta_binario_tts)
+            self._seleccionar_en_combo_por_dato(self.cmb_voz_motor_stt, a.voz_motor_stt)
+            self.ed_voz_bin_stt.setText(a.voz_ruta_binario_stt)
+            self.ed_voz_args_stt.setText(a.voz_argumentos_stt)
+            self.ed_voz_url_stt.setText(a.voz_url_stt_http)
             self.spn_minutos_inactividad.setValue(a.minutos_bloqueo_inactividad)
 
             if self._bd_disponible() and self.gestor_bd is not None:
                 cfg_ia = ConfiguracionIA.desde_entorno(a, self.gestor_bd)
                 self.ed_clave_api_ia.setText(cfg_ia.clave_api)
+                cfg_seo = ConfiguracionWebSeo.desde_boveda(a, self.gestor_bd)
+                self.chk_web_seo_habilitado.setChecked(cfg_seo.habilitado)
+                self.spn_seo_intervalo.setValue(cfg_seo.intervalo_minutos)
+                self.ed_seo_url_sitio.setText(cfg_seo.url_sitio)
+                self.txt_seo_credencial_json.setPlainText(cfg_seo.credencial_sa_json)
+                self.ed_seo_ga4_id.setText(cfg_seo.ga4_property_id)
+                self.ed_seo_gsc_site.setText(cfg_seo.gsc_site_url)
+                self.ed_seo_api_key.setText(cfg_seo.google_api_key)
             else:
                 self.ed_clave_api_ia.clear()
+                self.chk_web_seo_habilitado.setChecked(a.web_seo_habilitado)
+                self.spn_seo_intervalo.setValue(a.web_seo_intervalo_minutos)
+                self.ed_seo_url_sitio.clear()
+                self.txt_seo_credencial_json.clear()
+                self.ed_seo_ga4_id.clear()
+                self.ed_seo_gsc_site.clear()
+                self.ed_seo_api_key.clear()
 
+            self._actualizar_candados_avanzado()
+            self.panel_plantillas_personal.cargar_datos()
+            self.panel_plantillas_negocio.cargar_datos()
             self._cargar_monedas_en_selectores()
             self._refrescar_tablas_ambito("personal")
             self._refrescar_tablas_ambito("negocio")
             self._actualizar_estado_seguridad()
+            self._refrescar_archivo_historico()
         finally:
             self._cargando_valores = False
 
@@ -1301,6 +1796,7 @@ class DialogoConfiguracion(QDialog):
         obtener_gestor_idioma().aplicar_a_widget(self)
 
     def reject(self) -> None:
+        self._cerrar_servicio_voz_prueba()
         obtener_gestor_idioma().establecer_idioma(self.gestor_ajustes.idioma)
         super().reject()
 
@@ -1890,7 +2386,124 @@ class DialogoConfiguracion(QDialog):
     # ------------------------------------------------------------------
     # Guardado integral
     # ------------------------------------------------------------------
+    def _asegurar_monedas_catalogo(self, codigos: tuple[str, ...]) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        servicio_mon = ServicioFinanzas(self.gestor_bd)
+        mapa_actual = servicio_mon.obtener_mapa_monedas()
+        for cod_m in codigos:
+            if not cod_m or cod_m in mapa_actual:
+                continue
+            meta_m = buscar_moneda_catalogo(cod_m)
+            if meta_m is None:
+                continue
+            try:
+                servicio_mon.agregar_moneda(
+                    meta_m.codigo, meta_m.nombre, meta_m.simbolo, "1.00", es_principal=False
+                )
+                mapa_actual[cod_m] = {"codigo": meta_m.codigo}
+            except ValueError:
+                pass
+
+    def _recolectar_bloque_ajustes(
+        self,
+        inicio: int,
+        fin: int,
+        moneda_personal: str,
+        moneda_negocio: str,
+        moneda_base_visor: str,
+        tema_elegido: str,
+    ) -> dict[str, object]:
+        return {
+            "idioma": str(self.cmb_idioma.currentData() or "sistema"),
+            "nombre_hogar": self.ed_nombre_hogar.text().strip() or "Mi hogar",
+            "ambitos_activos": self.cmb_ambitos.currentData(),
+            "modo_oculto": bool(self.cmb_presencia.currentData()),
+            "decimales_monto": self.spn_decimales_monto.value(),
+            "mostrar_bandeja": self.chk_bandeja.isChecked(),
+            "inicio_automatico": self.chk_inicio_automatico.isChecked(),
+            "atajo_global_agenda": self.ed_atajo_agenda.keySequence().toString() or "Ctrl+Alt+A",
+            "atajo_traer_frente": self.ed_atajo_frente.keySequence().toString() or "Ctrl+Alt+S",
+            "atajo_enviar_fondo": self.ed_atajo_fondo.keySequence().toString() or "Ctrl+Alt+F",
+            "atajo_repliegue": self.ed_atajo_repliegue.keySequence().toString() or "Esc",
+            "atajo_calculadora": self.ed_atajo_calculadora.keySequence().toString() or "Ctrl+Alt+C",
+            "itinerario_hora_inicio": inicio,
+            "itinerario_hora_fin": fin,
+            "territorio": self._codigo_region_actual(),
+            "etiqueta_ambito_negocio": self.etiqueta_negocio.currentText(),
+            "perfil_personal_nombre": self.ed_perfil_personal_nombre.text().strip(),
+            "perfil_personal_identificacion": self.ed_perfil_personal_id.text().strip(),
+            "perfil_personal_contacto": self.ed_perfil_personal_contacto.text().strip(),
+            "perfil_personal_direccion": self.ed_perfil_personal_direccion.text().strip(),
+            "perfil_personal_imagen": self._ruta_imagen_personal,
+            "perfil_negocio_nombre": self.ed_perfil_negocio_nombre.text().strip(),
+            "perfil_negocio_identificacion": self.ed_perfil_negocio_id.text().strip(),
+            "perfil_negocio_contacto": self.ed_perfil_negocio_contacto.text().strip(),
+            "perfil_negocio_direccion": self.ed_perfil_negocio_direccion.text().strip(),
+            "perfil_negocio_imagen": self._ruta_imagen_negocio,
+            "moneda_personal": moneda_personal,
+            "moneda_negocio": moneda_negocio,
+            "impuesto_predeterminado": formatear_texto_moneda(self.ed_impuesto.texto_canonico()),
+            "alerta_inventario_minimo": formatear_texto_moneda(self.ed_umbral_inventario.texto_canonico()),
+            "mes_inicio_ejercicio": self.spn_mes_ejercicio.value(),
+            "tema": tema_elegido,
+            "transparencia_widget": self.chk_transparencia_widget.isChecked(),
+            "opacidad_widget": self.spn_opacidad_widget.value(),
+            "colores_personalizados": dict(self._colores_trabajo),
+            "permiso_internet": self.chk_internet.isChecked(),
+            "portal_tasas": str(self.cmb_portal_tasas.currentData() or "global_cripto"),
+            "portal_tasas_cripto": str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global"),
+            "moneda_base_visor": moneda_base_visor,
+            "monedas_visor_superior": [
+                str(self.cmb_visor_cfg_1.currentData() or "VES"),
+                str(self.cmb_visor_cfg_2.currentData() or "USD"),
+                str(self.cmb_visor_cfg_3.currentData() or "USDT"),
+            ],
+            "url_tasas": self.ed_url_tasas.text().strip(),
+            "url_tasas_cripto": self.ed_url_tasas_cripto.text().strip(),
+            "frecuencia_tasas": str(self.frecuencia_tasas.currentData() or self.frecuencia_tasas.currentText()),
+            "url_motor_ia": self.ed_url_ia.text().strip(),
+            "modelo_ia": self.ed_modelo_ia.text().strip(),
+            "permiso_ia_analisis": self.chk_ia_analisis.isChecked(),
+            "permiso_ia_agenda": self.chk_ia_agenda.isChecked(),
+            "permiso_ia_notificaciones": self.chk_ia_notificaciones.isChecked(),
+            "voz_habilitada": self.chk_voz_habilitada.isChecked(),
+            "voz_dictado_habilitado": self.chk_voz_dictado.isChecked(),
+            "atajo_dictar_voz": self.ed_atajo_voz.keySequence().toString() or "Ctrl+Alt+M",
+            "voz_confirmacion_hablada": self.chk_voz_confirmacion.isChecked(),
+            "voz_alertas_proactivas": self.chk_voz_alertas.isChecked(),
+            "voz_minutos_anticipacion": self.spn_voz_anticipacion.value(),
+            "voz_horario_silencioso_activo": self.chk_voz_silencio.isChecked(),
+            "voz_silencio_inicio": self.tm_voz_silencio_ini.time().toString("HH:mm"),
+            "voz_silencio_fin": self.tm_voz_silencio_fin.time().toString("HH:mm"),
+            "voz_motor_tts": str(self.cmb_voz_motor_tts.currentData() or "qt_nativo"),
+            "voz_ruta_binario_tts": self.ed_voz_bin_tts.text().strip(),
+            "voz_motor_stt": str(self.cmb_voz_motor_stt.currentData() or "cli_local"),
+            "voz_ruta_binario_stt": self.ed_voz_bin_stt.text().strip(),
+            "voz_argumentos_stt": self.ed_voz_args_stt.text().strip(),
+            "voz_url_stt_http": self.ed_voz_url_stt.text().strip(),
+            "minutos_bloqueo_inactividad": self.spn_minutos_inactividad.value(),
+            "web_seo_habilitado": bool(
+                self.chk_internet.isChecked() and self.chk_web_seo_habilitado.isChecked()
+            ),
+            "web_seo_intervalo_minutos": self.spn_seo_intervalo.value(),
+        }
+
+    def _guardar_secretos_boveda(self) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        ConfiguracionIA.guardar_clave_api_en_boveda(self.gestor_bd, self.ed_clave_api_ia.text())
+        ConfiguracionWebSeo.guardar_secretos_en_boveda(
+            self.gestor_bd,
+            url_sitio=self.ed_seo_url_sitio.text(),
+            credencial_sa_json=self.txt_seo_credencial_json.toPlainText(),
+            ga4_property_id=self.ed_seo_ga4_id.text(),
+            gsc_site_url=self.ed_seo_gsc_site.text(),
+            google_api_key=self.ed_seo_api_key.text(),
+        )
+
     def guardar(self) -> None:
+        """Persiste todos los ajustes en JSON atómico y secretos cifrados en bóveda."""
         inicio = self.hora_inicio.value()
         fin = max(inicio, self.hora_fin.value())
         moneda_personal = self.moneda_personal.currentText().strip().upper() or self.gestor_ajustes.moneda_personal
@@ -1898,88 +2511,13 @@ class DialogoConfiguracion(QDialog):
         moneda_base_visor = str(self.cmb_moneda_base_visor.currentData() or moneda_personal).strip().upper()
         tema_elegido = str(self.cmb_tema.currentData() or "sistema")
 
-        if self._bd_disponible() and self.gestor_bd is not None:
-            servicio_mon = ServicioFinanzas(self.gestor_bd)
-            mapa_actual = servicio_mon.obtener_mapa_monedas()
-            for cod_m in (moneda_personal, moneda_negocio, moneda_base_visor):
-                if cod_m and cod_m not in mapa_actual:
-                    meta_m = buscar_moneda_catalogo(cod_m)
-                    if meta_m is not None:
-                        try:
-                            servicio_mon.agregar_moneda(
-                                meta_m.codigo,
-                                meta_m.nombre,
-                                meta_m.simbolo,
-                                "1.00",
-                                es_principal=False,
-                            )
-                            mapa_actual[cod_m] = {"codigo": meta_m.codigo}
-                        except ValueError:
-                            pass
-
+        self._asegurar_monedas_catalogo((moneda_personal, moneda_negocio, moneda_base_visor))
         self.gestor_ajustes.guardar_bloque(
-            {
-                "idioma": str(self.cmb_idioma.currentData() or "sistema"),
-                "nombre_hogar": self.ed_nombre_hogar.text().strip() or "Mi hogar",
-                "ambitos_activos": self.cmb_ambitos.currentData(),
-                "modo_oculto": bool(self.cmb_presencia.currentData()),
-                "decimales_monto": self.spn_decimales_monto.value(),
-                "mostrar_bandeja": self.chk_bandeja.isChecked(),
-                "inicio_automatico": self.chk_inicio_automatico.isChecked(),
-                "atajo_global_agenda": self.ed_atajo_agenda.keySequence().toString() or "Ctrl+Alt+A",
-                "atajo_traer_frente": self.ed_atajo_frente.keySequence().toString() or "Ctrl+Alt+S",
-                "atajo_enviar_fondo": self.ed_atajo_fondo.keySequence().toString() or "Ctrl+Alt+F",
-                "atajo_repliegue": self.ed_atajo_repliegue.keySequence().toString() or "Esc",
-                "itinerario_hora_inicio": inicio,
-                "itinerario_hora_fin": fin,
-                "territorio": self._codigo_region_actual(),
-                "etiqueta_ambito_negocio": self.etiqueta_negocio.currentText(),
-                "perfil_personal_nombre": self.ed_perfil_personal_nombre.text().strip(),
-                "perfil_personal_identificacion": self.ed_perfil_personal_id.text().strip(),
-                "perfil_personal_contacto": self.ed_perfil_personal_contacto.text().strip(),
-                "perfil_personal_imagen": self._ruta_imagen_personal,
-                "perfil_negocio_nombre": self.ed_perfil_negocio_nombre.text().strip(),
-                "perfil_negocio_identificacion": self.ed_perfil_negocio_id.text().strip(),
-                "perfil_negocio_contacto": self.ed_perfil_negocio_contacto.text().strip(),
-                "perfil_negocio_imagen": self._ruta_imagen_negocio,
-                "moneda_personal": moneda_personal,
-                "moneda_negocio": moneda_negocio,
-                "impuesto_predeterminado": formatear_texto_moneda(self.ed_impuesto.texto_canonico()),
-                "alerta_inventario_minimo": formatear_texto_moneda(self.ed_umbral_inventario.texto_canonico()),
-                "mes_inicio_ejercicio": self.spn_mes_ejercicio.value(),
-                "tema": tema_elegido,
-                "transparencia_widget": self.chk_transparencia_widget.isChecked(),
-                "opacidad_widget": self.spn_opacidad_widget.value(),
-                "colores_personalizados": dict(self._colores_trabajo),
-                "permiso_internet": self.chk_internet.isChecked(),
-                "portal_tasas": str(self.cmb_portal_tasas.currentData() or "global_cripto"),
-                "portal_tasas_cripto": str(self.cmb_portal_tasas_cripto.currentData() or "cripto_global"),
-                "moneda_base_visor": moneda_base_visor,
-                "monedas_visor_superior": [
-                    str(self.cmb_visor_cfg_1.currentData() or "VES"),
-                    str(self.cmb_visor_cfg_2.currentData() or "USD"),
-                    str(self.cmb_visor_cfg_3.currentData() or "USDT"),
-                ],
-                "url_tasas": self.ed_url_tasas.text().strip(),
-                "url_tasas_cripto": self.ed_url_tasas_cripto.text().strip(),
-                "frecuencia_tasas": str(
-                    self.frecuencia_tasas.currentData() or self.frecuencia_tasas.currentText()
-                ),
-                "url_motor_ia": self.ed_url_ia.text().strip(),
-                "modelo_ia": self.ed_modelo_ia.text().strip(),
-                "permiso_ia_analisis": self.chk_ia_analisis.isChecked(),
-                "permiso_ia_agenda": self.chk_ia_agenda.isChecked(),
-                "permiso_ia_notificaciones": self.chk_ia_notificaciones.isChecked(),
-                "minutos_bloqueo_inactividad": self.spn_minutos_inactividad.value(),
-            }
-        )
-
-        if self._bd_disponible() and self.gestor_bd is not None:
-            ConfiguracionIA.guardar_clave_api_en_boveda(
-                self.gestor_bd,
-                self.ed_clave_api_ia.text(),
+            self._recolectar_bloque_ajustes(
+                inicio, fin, moneda_personal, moneda_negocio, moneda_base_visor, tema_elegido
             )
-
+        )
+        self._guardar_secretos_boveda()
         obtener_compuerta_red().configurar(
             self.chk_internet.isChecked(),
             self.gestor_bd.boveda_desbloqueada if self.gestor_bd is not None else False,
@@ -1988,6 +2526,7 @@ class DialogoConfiguracion(QDialog):
             self.gestor_temas.aplicar()
         establecer_decimales_monto_ui(self.spn_decimales_monto.value())
         obtener_gestor_idioma().establecer_idioma(str(self.cmb_idioma.currentData() or "sistema"))
+        self._cerrar_servicio_voz_prueba()
         self.configuracion_aplicada.emit()
         self.accept()
 

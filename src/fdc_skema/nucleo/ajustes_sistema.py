@@ -48,10 +48,12 @@ VALORES_INICIALES: dict[str, Any] = {
     "perfil_personal_nombre": "",
     "perfil_personal_identificacion": "",
     "perfil_personal_contacto": "",
+    "perfil_personal_direccion": "",
     "perfil_personal_imagen": "",
     "perfil_negocio_nombre": "",
     "perfil_negocio_identificacion": "",
     "perfil_negocio_contacto": "",
+    "perfil_negocio_direccion": "",
     "perfil_negocio_imagen": "",
     "ambitos_activos": "personal_negocio",
     "modo_oculto": False,
@@ -61,6 +63,7 @@ VALORES_INICIALES: dict[str, Any] = {
     "atajo_traer_frente": "Ctrl+Alt+S",
     "atajo_enviar_fondo": "Ctrl+Alt+F",
     "atajo_repliegue": "Esc",
+    "atajo_calculadora": "Ctrl+Alt+C",
     "itinerario_hora_inicio": 0,
     "itinerario_hora_fin": 23,
     "territorio": "",
@@ -72,6 +75,9 @@ VALORES_INICIALES: dict[str, Any] = {
     "pos_x_widget": None,
     "pos_y_widget": None,
     "permiso_internet": False,
+    "comprobar_actualizaciones": True,
+    "version_actualizacion_descartada": "",
+    "url_api_actualizaciones": "",
     "portal_tasas": "global_cripto",
     "url_tasas": "",
     "portal_tasas_cripto": "cripto_global",
@@ -93,6 +99,34 @@ VALORES_INICIALES: dict[str, Any] = {
     "alerta_inventario_minimo": "5.00",
     "mes_inicio_ejercicio": 1,
     "minutos_bloqueo_inactividad": 0,
+    "doc_prefijo_cotizacion": "COT",
+    "doc_prefijo_factura": "FAC",
+    "doc_prefijo_nota_entrega": "NDE",
+    "doc_prefijo_recibo": "REC",
+    "doc_plantilla_predeterminada": 1,
+    "doc_tamano_papel": "CARTA",
+    "doc_color_primario": "",
+    "doc_moneda_secundaria": "",
+    "doc_notas_pie": "",
+    "preferencias_plantillas_doc": {},
+    "web_seo_habilitado": False,
+    "web_seo_intervalo_minutos": 5,
+    "voz_habilitada": False,
+    "voz_dictado_habilitado": False,
+    "atajo_dictar_voz": "Ctrl+Alt+M",
+    "voz_confirmacion_hablada": False,
+    "voz_alertas_proactivas": False,
+    "voz_minutos_anticipacion": 10,
+    "voz_horario_silencioso_activo": True,
+    "voz_silencio_inicio": "21:00",
+    "voz_silencio_fin": "07:30",
+    "voz_silenciada_temporal": False,
+    "voz_motor_tts": "qt_nativo",
+    "voz_ruta_binario_tts": "",
+    "voz_motor_stt": "cli_local",
+    "voz_ruta_binario_stt": "",
+    "voz_argumentos_stt": "",
+    "voz_url_stt_http": "",
     "proporciones_divisores": {},
     "colores_personalizados": dict(COLORES_PERSONALIZADOS_BASE),
 }
@@ -143,6 +177,8 @@ class GestorAjustes:
         datos["monedas_visor_superior"] = self._normalizar_visor_monedas(
             datos.get("monedas_visor_superior")
         )
+        if str(datos.get("atajo_dictar_voz", "")).strip().lower() == "ctrl+alt+v":
+            datos["atajo_dictar_voz"] = "Ctrl+Alt+M"
 
         return datos
 
@@ -406,6 +442,16 @@ class GestorAjustes:
         self.guardar_valor("atajo_repliegue", limpio)
 
     @property
+    def atajo_calculadora(self) -> str:
+        texto = str(self._datos.get("atajo_calculadora", "Ctrl+Alt+C")).strip()
+        return texto or "Ctrl+Alt+C"
+
+    @atajo_calculadora.setter
+    def atajo_calculadora(self, valor: str) -> None:
+        limpio = str(valor).strip() or "Ctrl+Alt+C"
+        self.guardar_valor("atajo_calculadora", limpio)
+
+    @property
     def rango_itinerario(self) -> tuple[int, int]:
         try:
             inicio = int(self._datos.get("itinerario_hora_inicio", 0))
@@ -497,6 +543,7 @@ class GestorAjustes:
         es_negocio = str(ambito or "").strip().lower() == "negocio"
         if es_negocio:
             nombre_propio = self.perfil_negocio_nombre
+            ruta_img = self.perfil_negocio_imagen
             return {
                 "ambito": "negocio",
                 "etiqueta_ambito": self.etiqueta_ambito_negocio,
@@ -504,9 +551,12 @@ class GestorAjustes:
                 "nombre_propio": nombre_propio,
                 "identificacion": self.perfil_negocio_identificacion,
                 "contacto": self.perfil_negocio_contacto,
-                "ruta_imagen": self.perfil_negocio_imagen,
+                "direccion": self.perfil_negocio_direccion,
+                "ruta_imagen": ruta_img,
+                "imagen": ruta_img,
             }
         nombre_propio = self.perfil_personal_nombre
+        ruta_img = self.perfil_personal_imagen
         return {
             "ambito": "personal",
             "etiqueta_ambito": "Personal",
@@ -514,8 +564,26 @@ class GestorAjustes:
             "nombre_propio": nombre_propio,
             "identificacion": self.perfil_personal_identificacion,
             "contacto": self.perfil_personal_contacto,
-            "ruta_imagen": self.perfil_personal_imagen,
+            "direccion": self.perfil_personal_direccion,
+            "ruta_imagen": ruta_img,
+            "imagen": ruta_img,
         }
+
+    @property
+    def perfil_personal_direccion(self) -> str:
+        return str(self._datos.get("perfil_personal_direccion", "")).strip()
+
+    @perfil_personal_direccion.setter
+    def perfil_personal_direccion(self, valor: str) -> None:
+        self.guardar_valor("perfil_personal_direccion", str(valor).strip())
+
+    @property
+    def perfil_negocio_direccion(self) -> str:
+        return str(self._datos.get("perfil_negocio_direccion", "")).strip()
+
+    @perfil_negocio_direccion.setter
+    def perfil_negocio_direccion(self, valor: str) -> None:
+        self.guardar_valor("perfil_negocio_direccion", str(valor).strip())
 
     @property
     def ambitos_activos(self) -> str:
@@ -752,6 +820,278 @@ class GestorAjustes:
     @minutos_bloqueo_inactividad.setter
     def minutos_bloqueo_inactividad(self, valor: int) -> None:
         self.guardar_valor("minutos_bloqueo_inactividad", max(0, int(valor)))
+
+    @property
+    def doc_plantilla_predeterminada(self) -> int:
+        try:
+            valor = int(self._datos.get("doc_plantilla_predeterminada", 1))
+        except (TypeError, ValueError):
+            valor = 1
+        return max(1, min(valor, 5))
+
+    @doc_plantilla_predeterminada.setter
+    def doc_plantilla_predeterminada(self, valor: int) -> None:
+        self.guardar_valor("doc_plantilla_predeterminada", max(1, min(int(valor), 5)))
+
+    @property
+    def doc_tamano_papel(self) -> str:
+        valido = ("CARTA", "A4", "OFICIO", "MEDIA_CARTA", "A5", "TERMICO_80", "TERMICO_58")
+        valor = str(self._datos.get("doc_tamano_papel", "CARTA")).strip().upper()
+        return valor if valor in valido else "CARTA"
+
+    @doc_tamano_papel.setter
+    def doc_tamano_papel(self, valor: str) -> None:
+        valido = ("CARTA", "A4", "OFICIO", "MEDIA_CARTA", "A5", "TERMICO_80", "TERMICO_58")
+        limpio = str(valor).strip().upper()
+        self.guardar_valor("doc_tamano_papel", limpio if limpio in valido else "CARTA")
+
+    @property
+    def doc_color_primario(self) -> str:
+        return str(self._datos.get("doc_color_primario", "")).strip()
+
+    @doc_color_primario.setter
+    def doc_color_primario(self, valor: str) -> None:
+        self.guardar_valor("doc_color_primario", str(valor).strip())
+
+    @property
+    def doc_moneda_secundaria(self) -> str:
+        return str(self._datos.get("doc_moneda_secundaria", "")).strip().upper()
+
+    @doc_moneda_secundaria.setter
+    def doc_moneda_secundaria(self, valor: str) -> None:
+        self.guardar_valor("doc_moneda_secundaria", str(valor).strip().upper())
+
+    @property
+    def doc_notas_pie(self) -> str:
+        return str(self._datos.get("doc_notas_pie", "")).strip()
+
+    @doc_notas_pie.setter
+    def doc_notas_pie(self, valor: str) -> None:
+        self.guardar_valor("doc_notas_pie", str(valor).strip())
+
+    @property
+    def voz_habilitada(self) -> bool:
+        return bool(self._datos.get("voz_habilitada", False))
+
+    @voz_habilitada.setter
+    def voz_habilitada(self, valor: bool) -> None:
+        self.guardar_valor("voz_habilitada", bool(valor))
+
+    @property
+    def voz_dictado_habilitado(self) -> bool:
+        return bool(self._datos.get("voz_dictado_habilitado", False))
+
+    @voz_dictado_habilitado.setter
+    def voz_dictado_habilitado(self, valor: bool) -> None:
+        self.guardar_valor("voz_dictado_habilitado", bool(valor))
+
+    @property
+    def atajo_dictar_voz(self) -> str:
+        texto = str(self._datos.get("atajo_dictar_voz", "Ctrl+Alt+M")).strip()
+        return texto or "Ctrl+Alt+M"
+
+    @atajo_dictar_voz.setter
+    def atajo_dictar_voz(self, valor: str) -> None:
+        self.guardar_valor("atajo_dictar_voz", str(valor).strip() or "Ctrl+Alt+M")
+
+    @property
+    def voz_confirmacion_hablada(self) -> bool:
+        return bool(self._datos.get("voz_confirmacion_hablada", False))
+
+    @voz_confirmacion_hablada.setter
+    def voz_confirmacion_hablada(self, valor: bool) -> None:
+        self.guardar_valor("voz_confirmacion_hablada", bool(valor))
+
+    @property
+    def voz_alertas_proactivas(self) -> bool:
+        return bool(self._datos.get("voz_alertas_proactivas", False))
+
+    @voz_alertas_proactivas.setter
+    def voz_alertas_proactivas(self, valor: bool) -> None:
+        self.guardar_valor("voz_alertas_proactivas", bool(valor))
+
+    @property
+    def voz_minutos_anticipacion(self) -> int:
+        try:
+            valor = int(self._datos.get("voz_minutos_anticipacion", 10))
+        except (TypeError, ValueError):
+            valor = 10
+        return max(1, min(valor, 120))
+
+    @voz_minutos_anticipacion.setter
+    def voz_minutos_anticipacion(self, valor: int) -> None:
+        self.guardar_valor("voz_minutos_anticipacion", max(1, min(int(valor), 120)))
+
+    @property
+    def voz_horario_silencioso_activo(self) -> bool:
+        return bool(self._datos.get("voz_horario_silencioso_activo", True))
+
+    @voz_horario_silencioso_activo.setter
+    def voz_horario_silencioso_activo(self, valor: bool) -> None:
+        self.guardar_valor("voz_horario_silencioso_activo", bool(valor))
+
+    @property
+    def voz_silencio_inicio(self) -> str:
+        return str(self._datos.get("voz_silencio_inicio", "21:00")).strip() or "21:00"
+
+    @voz_silencio_inicio.setter
+    def voz_silencio_inicio(self, valor: str) -> None:
+        self.guardar_valor("voz_silencio_inicio", str(valor).strip() or "21:00")
+
+    @property
+    def voz_silencio_fin(self) -> str:
+        return str(self._datos.get("voz_silencio_fin", "07:30")).strip() or "07:30"
+
+    @voz_silencio_fin.setter
+    def voz_silencio_fin(self, valor: str) -> None:
+        self.guardar_valor("voz_silencio_fin", str(valor).strip() or "07:30")
+
+    @property
+    def voz_silenciada_temporal(self) -> bool:
+        return bool(self._datos.get("voz_silenciada_temporal", False))
+
+    @voz_silenciada_temporal.setter
+    def voz_silenciada_temporal(self, valor: bool) -> None:
+        self.guardar_valor("voz_silenciada_temporal", bool(valor))
+
+    @property
+    def voz_motor_tts(self) -> str:
+        valor = str(self._datos.get("voz_motor_tts", "qt_nativo")).strip().lower()
+        return valor if valor in ("qt_nativo", "cli_local") else "qt_nativo"
+
+    @voz_motor_tts.setter
+    def voz_motor_tts(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor("voz_motor_tts", limpio if limpio in ("qt_nativo", "cli_local") else "qt_nativo")
+
+    @property
+    def voz_ruta_binario_tts(self) -> str:
+        return str(self._datos.get("voz_ruta_binario_tts", "")).strip()
+
+    @voz_ruta_binario_tts.setter
+    def voz_ruta_binario_tts(self, valor: str) -> None:
+        self.guardar_valor("voz_ruta_binario_tts", str(valor).strip())
+
+    @property
+    def voz_motor_stt(self) -> str:
+        valor = str(self._datos.get("voz_motor_stt", "cli_local")).strip().lower()
+        return valor if valor in ("cli_local", "http_remoto") else "cli_local"
+
+    @voz_motor_stt.setter
+    def voz_motor_stt(self, valor: str) -> None:
+        limpio = str(valor).strip().lower()
+        self.guardar_valor("voz_motor_stt", limpio if limpio in ("cli_local", "http_remoto") else "cli_local")
+
+    @property
+    def voz_ruta_binario_stt(self) -> str:
+        return str(self._datos.get("voz_ruta_binario_stt", "")).strip()
+
+    @voz_ruta_binario_stt.setter
+    def voz_ruta_binario_stt(self, valor: str) -> None:
+        self.guardar_valor("voz_ruta_binario_stt", str(valor).strip())
+
+    @property
+    def voz_argumentos_stt(self) -> str:
+        return str(self._datos.get("voz_argumentos_stt", "")).strip()
+
+    @voz_argumentos_stt.setter
+    def voz_argumentos_stt(self, valor: str) -> None:
+        self.guardar_valor("voz_argumentos_stt", str(valor).strip())
+
+    @property
+    def voz_url_stt_http(self) -> str:
+        return str(self._datos.get("voz_url_stt_http", "")).strip()
+
+    @voz_url_stt_http.setter
+    def voz_url_stt_http(self, valor: str) -> None:
+        self.guardar_valor("voz_url_stt_http", str(valor).strip())
+
+    @property
+    def comprobar_actualizaciones(self) -> bool:
+        return bool(self._datos.get("comprobar_actualizaciones", True))
+
+    @comprobar_actualizaciones.setter
+    def comprobar_actualizaciones(self, valor: bool) -> None:
+        self.guardar_valor("comprobar_actualizaciones", bool(valor))
+
+    @property
+    def version_actualizacion_descartada(self) -> str:
+        return str(self._datos.get("version_actualizacion_descartada", "")).strip()
+
+    @version_actualizacion_descartada.setter
+    def version_actualizacion_descartada(self, valor: str) -> None:
+        self.guardar_valor("version_actualizacion_descartada", str(valor).strip())
+
+    @property
+    def url_api_actualizaciones(self) -> str:
+        return str(self._datos.get("url_api_actualizaciones", "")).strip()
+
+    @url_api_actualizaciones.setter
+    def url_api_actualizaciones(self, valor: str) -> None:
+        self.guardar_valor("url_api_actualizaciones", str(valor).strip())
+
+    @property
+    def web_seo_habilitado(self) -> bool:
+        return bool(self._datos.get("web_seo_habilitado", False))
+
+    @web_seo_habilitado.setter
+    def web_seo_habilitado(self, valor: bool) -> None:
+        self.guardar_valor("web_seo_habilitado", bool(valor))
+
+    @property
+    def web_seo_intervalo_minutos(self) -> int:
+        try:
+            valor = int(self._datos.get("web_seo_intervalo_minutos", 5))
+        except (TypeError, ValueError):
+            valor = 5
+        return max(1, min(valor, 1440))
+
+    @web_seo_intervalo_minutos.setter
+    def web_seo_intervalo_minutos(self, valor: int) -> None:
+        self.guardar_valor("web_seo_intervalo_minutos", max(1, min(int(valor), 1440)))
+
+    def obtener_preferencia_plantilla(self, ambito: str, tipo_documento: str) -> dict[str, Any]:
+        amb = "negocio" if str(ambito or "").strip().lower() == "negocio" else "personal"
+        tipo = str(tipo_documento or "factura").strip().lower()
+        clave = f"{amb}:{tipo}"
+        mapa = self._datos.get("preferencias_plantillas_doc")
+        guardado = mapa.get(clave, {}) if isinstance(mapa, dict) else {}
+        if not isinstance(guardado, dict):
+            guardado = {}
+        seleccion = str(guardado.get("seleccion") or self.doc_plantilla_predeterminada).strip()
+        tamano = str(guardado.get("tamano_papel") or self.doc_tamano_papel).strip().upper()
+        tamanos_ok = ("CARTA", "A4", "OFICIO", "MEDIA_CARTA", "A5", "TERMICO_80", "TERMICO_58")
+        return {
+            "seleccion": seleccion or "1",
+            "tamano_papel": tamano if tamano in tamanos_ok else "CARTA",
+            "color_primario": str(guardado.get("color_primario", self.doc_color_primario)).strip(),
+            "color_secundario": str(guardado.get("color_secundario", "")).strip(),
+            "notas_pie": str(guardado.get("notas_pie", self.doc_notas_pie)).strip(),
+            "mostrar_precios": bool(guardado.get("mostrar_precios", True)),
+        }
+
+    def guardar_preferencia_plantilla(
+        self,
+        ambito: str,
+        tipo_documento: str,
+        preferencia: dict[str, Any],
+    ) -> None:
+        amb = "negocio" if str(ambito or "").strip().lower() == "negocio" else "personal"
+        tipo = str(tipo_documento or "factura").strip().lower()
+        clave = f"{amb}:{tipo}"
+        mapa = self._datos.get("preferencias_plantillas_doc")
+        nuevo_mapa = dict(mapa) if isinstance(mapa, dict) else {}
+        tamanos_ok = ("CARTA", "A4", "OFICIO", "MEDIA_CARTA", "A5", "TERMICO_80", "TERMICO_58")
+        tamano = str(preferencia.get("tamano_papel", "CARTA")).strip().upper()
+        nuevo_mapa[clave] = {
+            "seleccion": str(preferencia.get("seleccion", "1")).strip() or "1",
+            "tamano_papel": tamano if tamano in tamanos_ok else "CARTA",
+            "color_primario": str(preferencia.get("color_primario", "")).strip(),
+            "color_secundario": str(preferencia.get("color_secundario", "")).strip(),
+            "notas_pie": str(preferencia.get("notas_pie", "")).strip(),
+            "mostrar_precios": bool(preferencia.get("mostrar_precios", True)),
+        }
+        self.guardar_valor("preferencias_plantillas_doc", nuevo_mapa)
 
     @property
     def colores_personalizados(self) -> dict[str, str]:

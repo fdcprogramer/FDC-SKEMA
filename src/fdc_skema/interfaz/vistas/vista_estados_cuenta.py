@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.impresion_documentos import (
+    imprimir_documento_directo,
+    mostrar_vista_previa_impresion,
+)
+from fdc_skema.interfaz.componentes.renderizador_documentos import RenderizadorDocumentos
 from fdc_skema.interfaz.vistas._ayudantes import (
     crear_divisor_vista,
     crear_tabla_sola_seleccion,
@@ -188,14 +193,25 @@ class VistaEstadosCuenta(QWidget):
         self.boton_exportar_csv_ambito.clicked.connect(self._exportar_csv_global)
         self.boton_pdf_estado_cuenta = QPushButton("Estado de Cuenta PDF")
         self.boton_pdf_estado_cuenta.clicked.connect(self._exportar_pdf_estado_cuenta)
+        self.boton_previa_estado_cuenta = QPushButton("Vista Previa de Impresión")
+        self.boton_previa_estado_cuenta.clicked.connect(self._vista_previa_impresion_estado)
+        self.boton_imprimir_estado_cuenta = QPushButton("Imprimir")
+        self.boton_imprimir_estado_cuenta.clicked.connect(self._imprimir_estado_cuenta)
         for boton in (
             self.boton_plantilla_csv,
             self.boton_importar_csv_cuenta,
             self.boton_exportar_csv_cuenta,
             self.boton_exportar_csv_ambito,
             self.boton_pdf_estado_cuenta,
+            self.boton_previa_estado_cuenta,
+            self.boton_imprimir_estado_cuenta,
         ):
             fila_port.addWidget(boton)
+        atajo_imp_ec = QAction(self)
+        atajo_imp_ec.setShortcut(QKeySequence("Ctrl+P"))
+        atajo_imp_ec.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        atajo_imp_ec.triggered.connect(self._imprimir_estado_cuenta)
+        self.addAction(atajo_imp_ec)
         fila_port.addStretch(1)
         lay_acc.addLayout(fila_port)
         lay_sup.addWidget(grupo_acciones)
@@ -535,6 +551,44 @@ class VistaEstadosCuenta(QWidget):
             )
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _documento_imprimible_estado(self) -> dict[str, object] | None:
+        id_cuenta = self._id_cuenta_actual()
+        if id_cuenta is None or self._estado_actual is None:
+            QMessageBox.warning(self, "FDC-SKEMA", "Selecciona una cuenta primero.")
+            return None
+        desde, hasta = self._rango_fechas_actual()
+        return self.servicio_archivos.construir_documento_estado_cuenta(
+            id_cuenta,
+            desde=desde,
+            hasta=hasta,
+            incluir_pendientes=self.chk_mostrar_pendientes.isChecked(),
+            decimales=obtener_decimales_monto_ui(),
+        )
+
+    def _vista_previa_impresion_estado(self) -> None:
+        doc = self._documento_imprimible_estado()
+        if doc is None:
+            return
+        mostrar_vista_previa_impresion(
+            self,
+            RenderizadorDocumentos(),
+            doc,
+            perfil_emisor=self._datos_perfil_para_pdf(),
+            decimales=obtener_decimales_monto_ui(),
+        )
+
+    def _imprimir_estado_cuenta(self) -> None:
+        doc = self._documento_imprimible_estado()
+        if doc is None:
+            return
+        imprimir_documento_directo(
+            self,
+            RenderizadorDocumentos(),
+            doc,
+            perfil_emisor=self._datos_perfil_para_pdf(),
+            decimales=obtener_decimales_monto_ui(),
+        )
 
     def _exportar_pdf_estado_cuenta(self) -> None:
         id_cuenta = self._id_cuenta_actual()

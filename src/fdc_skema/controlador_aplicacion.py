@@ -10,6 +10,8 @@ from PySide6.QtCore import QThreadPool, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from fdc_skema.interfaz.componentes.barra_actualizacion import DialogoActualizarAplicacion
+from fdc_skema.interfaz.componentes.indicador_voz import IndicadorVozFlotante
 from fdc_skema.interfaz.dialogo_configuracion import DialogoConfiguracion
 from fdc_skema.interfaz.dialogo_desbloqueo import DialogoDesbloqueo
 from fdc_skema.interfaz.temas import GestorTemas
@@ -21,7 +23,13 @@ from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, GestorBaseDatos
 from fdc_skema.nucleo.compuerta_red import CompuertaRed
 from fdc_skema.nucleo.gestor_atajos import GestorAtajos
+from fdc_skema.nucleo.servicio_actualizaciones import (
+    InfoActualizacionDisponible,
+    TareaComprobacionActualizacion,
+    normalizar_etiqueta_version,
+)
 from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
+from fdc_skema.nucleo.servicio_voz import ServicioVoz
 
 
 class ControladorAplicacion:
@@ -42,6 +50,7 @@ class ControladorAplicacion:
         aplicar_tasas_fn: Callable[[dict[str, Decimal], GestorAjustes, GestorBaseDatos], int],
         asegurar_desktop_fn: Callable[[str, str, str], object],
         sincronizar_autostart_fn: Callable[[bool], object],
+        version_aplicacion: str = "0.2.0",
     ) -> None:
         self.aplicacion = aplicacion
         self.gestor_ajustes = gestor_ajustes
@@ -55,6 +64,7 @@ class ControladorAplicacion:
         self._aplicar_tasas_fn = aplicar_tasas_fn
         self._asegurar_desktop_fn = asegurar_desktop_fn
         self._sincronizar_autostart_fn = sincronizar_autostart_fn
+        self.version_aplicacion = str(version_aplicacion or "0.2.0").strip()
 
         self.widget = WidgetCalendarioEscritorio(
             gestor_bd, gestor_ajustes, gestor_temas=gestor_temas
@@ -75,11 +85,19 @@ class ControladorAplicacion:
         self.bandeja.setToolTip("FDC-SKEMA")
         self.menu_bandeja = QMenu()
         self.gestor_atajos = GestorAtajos()
+        self.servicio_voz = ServicioVoz(gestor_ajustes, gestor_bd, compuerta, aplicacion)
+        self.indicador_voz = IndicadorVozFlotante()
 
         self.reloj_alertas = QTimer(aplicacion)
         self.reloj_alertas.setInterval(30_000)
         self.reloj_tasas = QTimer(aplicacion)
         self._estado_tasas: dict[str, object] = {"en_curso": False, "tarea_activa": None}
+        self.reloj_actualizaciones = QTimer(aplicacion)
+        self.reloj_actualizaciones.setInterval(6 * 60 * 60 * 1000)
+        self._info_actualizacion: InfoActualizacionDisponible | None = None
+        self._version_notificada_bandeja: str = ""
+        self._comprobando_actualizacion: bool = False
+        self._tarea_actualizacion: TareaComprobacionActualizacion | None = None
 
     def iniciar(self) -> int:
         """Registra IPC/atajos, conecta señales, arranca temporizadores y ejecuta el bucle Qt."""
@@ -88,10 +106,14 @@ class ControladorAplicacion:
             self.gestor_ajustes.atajo_global_agenda,
             self.gestor_ajustes.atajo_traer_frente,
             self.gestor_ajustes.atajo_enviar_fondo,
+            self.gestor_ajustes.atajo_dictar_voz,
         )
         self._conectar_senales()
         self.reloj_alertas.start()
         self.programar_temporizador_tasas()
+        self.programar_temporizador_actualizaciones()
+        if self.compuerta.habilitada:
+            QTimer.singleShot(2500, self.comprobar_actualizaciones_segundo_plano)
         self.reconstruir_menu_bandeja()
         self.bandeja.setContextMenu(self.menu_bandeja)
         if self.gestor_ajustes.mostrar_bandeja:
@@ -109,6 +131,12 @@ class ControladorAplicacion:
         self.gestor_atajos.bloqueo_solicitado.connect(self.bloquear_boveda_activa)
         self.gestor_atajos.ambito_personal_solicitado.connect(lambda: self.abrir_ambito("personal"))
         self.gestor_atajos.ambito_negocio_solicitado.connect(lambda: self.abrir_ambito("negocio"))
+        self.gestor_atajos.dictado_voz_solicitado.connect(self.servicio_voz.alternar_dictado_rapido)
+        self.servicio_voz.estado_visual_cambiado.connect(self.indicador_voz.mostrar_mensaje)
+        self.servicio_voz.actividad_dictada.connect(lambda _id, _t: self._refrescar_ambas_ventanas())
+        self.servicio_voz.accion_control_solicitada.connect(self._ejecutar_control_por_voz)
+        self.indicador_voz.deshacer_solicitado.connect(self._deshacer_dictado_voz)
+        self.indicador_voz.comando_texto_enviado.connect(self._procesar_comando_voz_manual)
 
         self.dialogo_configuracion.configuracion_aplicada.connect(self.aplicar_configuracion_viva)
         self.dialogo_configuracion.datos_modificados.connect(self._refrescar_ambas_ventanas)
@@ -121,6 +149,10 @@ class ControladorAplicacion:
         self.widget.solicitar_frente.connect(self.traer_aplicacion_al_frente)
         self.widget.solicitar_fondo.connect(self.enviar_aplicacion_al_fondo)
         self.widget.agenda_modificada.connect(self.ventana.refrescar_todo)
+        self.widget.actualizar_app_solicitado.connect(self.abrir_dialogo_actualizacion)
+        self.widget.descartar_actualizacion_solicitado.connect(
+            self.descartar_actualizacion_disponible
+        )
 
         self.ventana.plegar_solicitado.connect(self.replegar_aplicacion)
         self.ventana.solicitar_configuracion.connect(lambda: self.abrir_configuracion_seccion(""))
@@ -129,9 +161,14 @@ class ControladorAplicacion:
         self.ventana.fondo_solicitado.connect(self.enviar_aplicacion_al_fondo)
         self.ventana.cerrado_por_usuario.connect(self.restaurar_widget_tras_espacio)
         self.ventana.agenda_modificada.connect(self.widget.refrescar)
+        self.ventana.actualizar_app_solicitado.connect(self.abrir_dialogo_actualizacion)
+        self.ventana.descartar_actualizacion_solicitado.connect(
+            self.descartar_actualizacion_disponible
+        )
 
         self.reloj_alertas.timeout.connect(self.revisar_alertas_e_inactividad)
         self.reloj_tasas.timeout.connect(self.sincronizar_tasas_periodicas)
+        self.reloj_actualizaciones.timeout.connect(self.comprobar_actualizaciones_segundo_plano)
 
     def _refrescar_ambas_ventanas(self) -> None:
         self.widget.refrescar()
@@ -146,6 +183,9 @@ class ControladorAplicacion:
         if aceptado:
             self.compuerta.configurar(self.gestor_ajustes.permiso_internet, True)
             self._refrescar_ambas_ventanas()
+            self.programar_temporizador_actualizaciones()
+            if self.compuerta.habilitada and self._info_actualizacion is None:
+                QTimer.singleShot(1500, self.comprobar_actualizaciones_segundo_plano)
         return aceptado
 
     def restaurar_widget_tras_espacio(self) -> None:
@@ -235,6 +275,10 @@ class ControladorAplicacion:
         if self.gestor_bd.tiene_boveda and self.gestor_bd.boveda_desbloqueada:
             self.gestor_bd.bloquear_boveda()
             self.compuerta.configurar(self.gestor_ajustes.permiso_internet, False)
+            self.ventana.vista_web_seo.limpiar_sesion()
+            self._info_actualizacion = None
+            self.programar_temporizador_actualizaciones()
+            self._sincronizar_avisos_actualizacion()
             self.bandeja.showMessage(
                 "FDC-SKEMA",
                 "Bóveda bloqueada y memoria limpia.",
@@ -245,6 +289,7 @@ class ControladorAplicacion:
     def salir_aplicacion(self) -> None:
         """Cierra ordenadamente la aplicación bloqueando la bóveda si está abierta."""
         self.ventana.guardar_pendientes()
+        self.servicio_voz.cerrar()
         if self.gestor_bd.tiene_boveda and self.gestor_bd.boveda_desbloqueada:
             self.gestor_bd.bloquear_boveda()
         self.aplicacion.quit()
@@ -257,6 +302,14 @@ class ControladorAplicacion:
     def reconstruir_menu_bandeja(self) -> None:
         """Regenera las acciones contextuales de la bandeja del sistema."""
         self.menu_bandeja.clear()
+        if self._actualizacion_visible_actual() is not None:
+            info_act = self._info_actualizacion
+            if info_act is not None:
+                self._agregar_accion_bandeja(
+                    f"Actualización disponible · v{info_act.version_nueva}",
+                    self.abrir_dialogo_actualizacion,
+                )
+                self.menu_bandeja.addSeparator()
         self._agregar_accion_bandeja("Mostrar / ocultar agenda", self.alternar_agenda)
         self._agregar_accion_bandeja("Traer widget encima (Ctrl+Alt+S)", self.traer_aplicacion_al_frente)
         self._agregar_accion_bandeja("Enviar al fondo (Ctrl+Alt+F)", self.enviar_aplicacion_al_fondo)
@@ -272,6 +325,14 @@ class ControladorAplicacion:
                 lambda: self.abrir_ambito("negocio"),
             )
 
+        self.menu_bandeja.addSeparator()
+        accion_silenciar = QAction("Silenciar voz", self.menu_bandeja)
+        accion_silenciar.setCheckable(True)
+        accion_silenciar.setChecked(self.gestor_ajustes.voz_silenciada_temporal)
+        accion_silenciar.toggled.connect(self._alternar_silencio_voz)
+        self.menu_bandeja.addAction(accion_silenciar)
+        if self.servicio_voz.puede_deshacer_ultimo_dictado():
+            self._agregar_accion_bandeja("Deshacer último dictado", self._deshacer_dictado_voz)
         self.menu_bandeja.addSeparator()
         self._agregar_accion_bandeja("Configuración…", lambda: self.abrir_configuracion_seccion(""))
         if self.gestor_bd.tiene_boveda:
@@ -299,16 +360,24 @@ class ControladorAplicacion:
             self.gestor_ajustes.atajo_global_agenda,
             self.gestor_ajustes.atajo_traer_frente,
             self.gestor_ajustes.atajo_enviar_fondo,
+            self.gestor_ajustes.atajo_dictar_voz,
         )
         self._asegurar_desktop_fn(
             self.gestor_ajustes.atajo_global_agenda,
             self.gestor_ajustes.atajo_traer_frente,
             self.gestor_ajustes.atajo_enviar_fondo,
+            self.gestor_ajustes.atajo_dictar_voz,
         )
         self._sincronizar_autostart_fn(self.gestor_ajustes.inicio_automatico)
         self.reconstruir_menu_bandeja()
         self.bandeja.setVisible(self.gestor_ajustes.mostrar_bandeja)
         self.programar_temporizador_tasas()
+        self.programar_temporizador_actualizaciones()
+        if not self.compuerta.habilitada:
+            self._info_actualizacion = None
+        self._sincronizar_avisos_actualizacion()
+        if self.compuerta.habilitada and self._info_actualizacion is None:
+            self.comprobar_actualizaciones_segundo_plano()
 
     def abrir_configuracion_seccion(self, seccion: str = "") -> None:
         """Abre el diálogo de configuración en la sección indicada tras validar acceso."""
@@ -343,8 +412,35 @@ class ControladorAplicacion:
                         5000,
                     )
                 servicio_agenda.marcar_evento_notificado(evento.id)
+            self.servicio_voz.revisar_alertas_proactivas()
         except ErrorBovedaBloqueada:
             return
+
+    def _alternar_silencio_voz(self, silenciado: bool) -> None:
+        self.gestor_ajustes.voz_silenciada_temporal = bool(silenciado)
+
+    def _deshacer_dictado_voz(self) -> None:
+        if self.servicio_voz.deshacer_ultimo_dictado():
+            self._refrescar_ambas_ventanas()
+
+    def _procesar_comando_voz_manual(self, texto: str) -> None:
+        try:
+            self.servicio_voz.ejecutar_comando_voz(texto, ambito_defecto=self.ventana.ambito_activo)
+            self._refrescar_ambas_ventanas()
+        except Exception as error:
+            self.indicador_voz.mostrar_mensaje(str(error), False)
+
+    def _ejecutar_control_por_voz(self, accion: str) -> None:
+        if accion == "abrir_personal":
+            self.abrir_ambito("personal")
+        elif accion == "abrir_negocio":
+            self.abrir_ambito("negocio")
+        elif accion == "mostrar_agenda":
+            self.traer_aplicacion_al_frente()
+        elif accion == "enviar_fondo":
+            self.enviar_aplicacion_al_fondo()
+        elif accion == "bloquear_boveda":
+            self.bloquear_boveda_activa()
 
     def _al_terminar_sincronizacion_tasas(self, tasas_usd: object) -> None:
         self._estado_tasas["en_curso"] = False
@@ -393,6 +489,99 @@ class ControladorAplicacion:
         if intervalo and self.gestor_ajustes.permiso_internet and portal_fiat_listo and portal_cripto_listo:
             self.reloj_tasas.setInterval(intervalo)
             self.reloj_tasas.start()
+
+    def _actualizacion_visible_actual(self) -> InfoActualizacionDisponible | None:
+        if (
+            not self.compuerta.habilitada
+            or not self.gestor_ajustes.permiso_internet
+            or self._info_actualizacion is None
+        ):
+            return None
+        descartada = normalizar_etiqueta_version(
+            self.gestor_ajustes.version_actualizacion_descartada
+        )
+        if descartada and descartada == self._info_actualizacion.version_nueva:
+            return None
+        return self._info_actualizacion
+
+    def _sincronizar_avisos_actualizacion(self) -> None:
+        visible = self._actualizacion_visible_actual()
+        self.widget.establecer_estado_actualizacion(visible)
+        self.ventana.establecer_estado_actualizacion(visible)
+        self.reconstruir_menu_bandeja()
+
+    def programar_temporizador_actualizaciones(self) -> None:
+        """Activa o detiene la comprobación periódica de versiones según permiso de Internet."""
+        self.reloj_actualizaciones.stop()
+        if self.compuerta.habilitada:
+            self.reloj_actualizaciones.start()
+
+    def comprobar_actualizaciones_segundo_plano(self) -> None:
+        """Lanza la comprobación de nueva versión en QThreadPool si y solo si Internet está activo."""
+        if not self.compuerta.habilitada or self._comprobando_actualizacion:
+            return
+        self._comprobando_actualizacion = True
+        tarea = TareaComprobacionActualizacion(
+            compuerta=self.compuerta,
+            version_actual=self.version_aplicacion,
+            url_api=self.gestor_ajustes.url_api_actualizaciones,
+        )
+        self._tarea_actualizacion = tarea
+        tarea.senales.finalizado.connect(self._al_recibir_resultado_actualizacion)
+        QThreadPool.globalInstance().start(tarea)
+
+    def _al_recibir_resultado_actualizacion(self, info_obj: object, _error: str) -> None:
+        self._comprobando_actualizacion = False
+        self._tarea_actualizacion = None
+        if not self.compuerta.habilitada or not self.gestor_ajustes.permiso_internet:
+            self._info_actualizacion = None
+            self._sincronizar_avisos_actualizacion()
+            return
+        info = info_obj if isinstance(info_obj, InfoActualizacionDisponible) else None
+        self._info_actualizacion = info
+        self._sincronizar_avisos_actualizacion()
+        visible = self._actualizacion_visible_actual()
+        if (
+            visible is not None
+            and self.bandeja.isVisible()
+            and self._version_notificada_bandeja != visible.version_nueva
+        ):
+            self._version_notificada_bandeja = visible.version_nueva
+            titulo_tr = self.gestor_idioma.traducir_texto(
+                f"Actualización disponible · v{visible.version_nueva}"
+            )
+            cuerpo_tr = self.gestor_idioma.traducir_texto(
+                f"Nueva versión v{visible.version_nueva} disponible. Pulsa Actualizar en el widget o en el panel."
+            )
+            self.bandeja.showMessage(
+                titulo_tr,
+                cuerpo_tr,
+                QSystemTrayIcon.MessageIcon.Information,
+                6000,
+            )
+
+    def descartar_actualizacion_disponible(self, version_objetivo: str = "") -> None:
+        """Persiste la versión descartada y oculta el aviso tanto en el widget como en el panel."""
+        version = normalizar_etiqueta_version(version_objetivo)
+        if not version and self._info_actualizacion is not None:
+            version = self._info_actualizacion.version_nueva
+        if not version:
+            return
+        self.gestor_ajustes.version_actualizacion_descartada = version
+        self._sincronizar_avisos_actualizacion()
+
+    def abrir_dialogo_actualizacion(self) -> None:
+        """Abre el diálogo informativo para descargar o descartar la actualización disponible."""
+        if self._info_actualizacion is None:
+            return
+        padre = self.ventana if self.ventana.isVisible() else self.widget
+        dialogo = DialogoActualizarAplicacion(
+            self._info_actualizacion,
+            gestor_temas=self.gestor_temas,
+            parent=padre,
+        )
+        dialogo.descartar_version_solicitado.connect(self.descartar_actualizacion_disponible)
+        dialogo.exec()
 
 
 __all__ = ["ControladorAplicacion"]

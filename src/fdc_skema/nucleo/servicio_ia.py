@@ -6,6 +6,7 @@ import json
 import urllib.request
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import GestorBaseDatos
@@ -122,11 +123,11 @@ class ServicioIA:
             headers=cabeceras,
             method="POST",
         )
-        respuesta = self._compuerta_red.solicitud(solicitud, timeout=20.0)
+        respuesta = self._compuerta_red.solicitud(solicitud, timeout=20)
         texto = respuesta.decode("utf-8", errors="replace").strip()
         if not texto:
             return {}
-        analizado = json.loads(texto)
+        analizado = json.loads(texto, parse_float=Decimal)
         if not isinstance(analizado, dict):
             raise ErrorEsquemaIA("El motor IA no devolvió un objeto JSON válido.")
         return analizado
@@ -238,7 +239,7 @@ class ServicioIA:
         if ambito_limpio not in AMBITOS_AUTORIZADOS:
             raise ValueError("El ámbito autorizado debe ser 'personal' o 'negocio'.")
         try:
-            crudo = json.loads(texto_respuesta.strip())
+            crudo = json.loads(texto_respuesta.strip(), parse_float=Decimal)
         except json.JSONDecodeError as error:
             raise ErrorEsquemaIA("La respuesta IA no contiene JSON válido.") from error
 

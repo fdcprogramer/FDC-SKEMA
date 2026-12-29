@@ -24,7 +24,7 @@ SEIS_DECIMALES = Decimal("0.000001")
 FIRMA_SQLITE = b"SQLite format 3\x00"
 CLAVE_MONEDAS_SEMBRADAS = "monedas_sembradas"
 CLAVE_VERSION_ESQUEMA = "version_esquema"
-VERSION_ESQUEMA_ACTUAL = "3"
+VERSION_ESQUEMA_ACTUAL = "5"
 CLAVE_SECRETO_TOTP = "totp_secreto"
 CLAVE_TOTP_HABILITADO = "totp_habilitado"
 CLAVE_AJUSTES_COMPROMISOS = "agenda_ajustes_compromisos"
@@ -43,6 +43,10 @@ TABLAS_ESQUEMA = (
     "eventos_agenda",
     "notas_cuaderno",
     "configuracion_segura",
+    "documentos",
+    "documentos_lineas",
+    "tablero_kanban",
+    "plantillas_personalizadas",
 )
 
 
@@ -208,6 +212,7 @@ CREATE TABLE IF NOT EXISTS contactos (
     identificacion TEXT DEFAULT '',
     telefono TEXT DEFAULT '',
     correo TEXT DEFAULT '',
+    telegram TEXT NOT NULL DEFAULT '',
     direccion TEXT DEFAULT '',
     notas TEXT DEFAULT ''
 );
@@ -333,6 +338,109 @@ CREATE TABLE IF NOT EXISTS configuracion_segura (
     clave TEXT PRIMARY KEY,
     valor TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS documentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ambito TEXT NOT NULL,
+    tipo TEXT NOT NULL,
+    numero_correlativo TEXT NOT NULL,
+    fecha_emision TEXT NOT NULL,
+    fecha_compromiso TEXT NOT NULL,
+    contacto_id INTEGER NULL REFERENCES contactos(id) ON DELETE SET NULL,
+    receptor_nombre TEXT NOT NULL,
+    receptor_documento TEXT NOT NULL DEFAULT '',
+    receptor_telefono TEXT NOT NULL DEFAULT '',
+    receptor_correo TEXT NOT NULL DEFAULT '',
+    receptor_telegram TEXT NOT NULL DEFAULT '',
+    receptor_direccion TEXT NOT NULL DEFAULT '',
+    cuenta_id INTEGER NULL REFERENCES cuentas(id) ON DELETE SET NULL,
+    categoria_id INTEGER NULL REFERENCES categorias(id) ON DELETE SET NULL,
+    moneda_codigo TEXT NOT NULL,
+    tasa_referencia TEXT NOT NULL DEFAULT '1',
+    subtotal TEXT NOT NULL,
+    descuento_total TEXT NOT NULL DEFAULT '0',
+    impuesto_total TEXT NOT NULL DEFAULT '0',
+    total TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    conteo_aplazamientos INTEGER NOT NULL DEFAULT 0,
+    inventario_descontado INTEGER NOT NULL DEFAULT 0,
+    plantilla_id INTEGER NOT NULL DEFAULT 1,
+    plantilla_personalizada_id INTEGER NULL REFERENCES plantillas_personalizadas(id) ON DELETE SET NULL,
+    mostrar_precios INTEGER NOT NULL DEFAULT 1,
+    tamano_papel TEXT NOT NULL DEFAULT 'CARTA',
+    color_primario TEXT NOT NULL DEFAULT '',
+    notas_pie TEXT NOT NULL DEFAULT '',
+    documento_origen_id INTEGER NULL REFERENCES documentos(id) ON DELETE SET NULL,
+    movimiento_id INTEGER NULL REFERENCES movimientos(id) ON DELETE SET NULL,
+    evento_agenda_id INTEGER NULL REFERENCES eventos_agenda(id) ON DELETE SET NULL,
+    creado_en TEXT NOT NULL,
+    actualizado_en TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documentos_correlativo
+    ON documentos(ambito, tipo, numero_correlativo);
+
+CREATE INDEX IF NOT EXISTS idx_documentos_ambito_estado
+    ON documentos(ambito, estado, fecha_compromiso);
+
+CREATE INDEX IF NOT EXISTS idx_documentos_movimiento
+    ON documentos(movimiento_id);
+
+CREATE TABLE IF NOT EXISTS documentos_lineas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    documento_id INTEGER NOT NULL REFERENCES documentos(id) ON DELETE CASCADE,
+    inventario_id INTEGER NULL REFERENCES inventario(id) ON DELETE SET NULL,
+    codigo_sku TEXT NOT NULL DEFAULT '',
+    descripcion TEXT NOT NULL,
+    cantidad TEXT NOT NULL,
+    precio_unitario TEXT NOT NULL,
+    descuento_pct TEXT NOT NULL DEFAULT '0',
+    impuesto_pct TEXT NOT NULL DEFAULT '0',
+    total_linea TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_documentos_lineas_doc
+    ON documentos_lineas(documento_id);
+
+CREATE TABLE IF NOT EXISTS tablero_kanban (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ambito TEXT NOT NULL,
+    titulo TEXT NOT NULL,
+    detalle TEXT NOT NULL DEFAULT '',
+    columna TEXT NOT NULL,
+    mes_referencia TEXT NOT NULL,
+    prioridad TEXT NOT NULL DEFAULT 'normal',
+    fecha_limite TEXT NOT NULL DEFAULT '',
+    contacto_id INTEGER NULL REFERENCES contactos(id) ON DELETE SET NULL,
+    documento_id INTEGER NULL REFERENCES documentos(id) ON DELETE SET NULL,
+    orden INTEGER NOT NULL DEFAULT 0,
+    archivado INTEGER NOT NULL DEFAULT 0,
+    fecha_archivado TEXT NOT NULL DEFAULT '',
+    creado_en TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kanban_activo
+    ON tablero_kanban(ambito, archivado, mes_referencia, columna, orden);
+
+CREATE TABLE IF NOT EXISTS plantillas_personalizadas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ambito TEXT NOT NULL,
+    tipo_documento TEXT NOT NULL,
+    nombre TEXT NOT NULL,
+    modo TEXT NOT NULL,
+    contenido_texto TEXT NOT NULL DEFAULT '',
+    contenido_binario BLOB NULL,
+    mime_type TEXT NOT NULL DEFAULT '',
+    margen_sup_mm INTEGER NOT NULL DEFAULT 35,
+    margen_inf_mm INTEGER NOT NULL DEFAULT 20,
+    margen_izq_mm INTEGER NOT NULL DEFAULT 15,
+    margen_der_mm INTEGER NOT NULL DEFAULT 15,
+    mostrar_cabecera_perfil INTEGER NOT NULL DEFAULT 1,
+    creado_en TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_plantillas_ambito_tipo
+    ON plantillas_personalizadas(ambito, tipo_documento);
 """
 
 
@@ -592,11 +700,19 @@ class GestorBaseDatos:
             ),
             "contactos": (
                 ("ambito", "TEXT NOT NULL DEFAULT 'negocio'"),
+                ("telegram", "TEXT NOT NULL DEFAULT ''"),
             ),
             "inventario": (
                 ("ambito", "TEXT NOT NULL DEFAULT 'negocio'"),
                 ("unidad", "TEXT NOT NULL DEFAULT 'unidad'"),
                 ("id_proveedor", "INTEGER"),
+            ),
+            "documentos": (
+                (
+                    "plantilla_personalizada_id",
+                    "INTEGER NULL REFERENCES plantillas_personalizadas(id) ON DELETE SET NULL",
+                ),
+                ("mostrar_precios", "INTEGER NOT NULL DEFAULT 1"),
             ),
             "movimientos": (
                 ("fecha_pago", "TEXT DEFAULT ''"),
@@ -970,6 +1086,9 @@ class GestorBaseDatos:
                 self.respaldar_a_archivo(ruta_respaldo)
 
         tablas_a_vaciar = (
+            "tablero_kanban",
+            "documentos_lineas",
+            "documentos",
             "movimientos",
             "inventario",
             "contactos",

@@ -19,8 +19,12 @@ from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QGuiApplication, QImage, QPageSize, QTextDocument
-from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtGui import QGuiApplication, QImage, QPageSize, QPdfWriter, QTextDocument
+
+try:
+    from PySide6.QtPrintSupport import QPrinter
+except ImportError:
+    QPrinter = None
 
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
@@ -156,15 +160,219 @@ class ServicioArchivos:
         _asegurar_aplicacion_qt()
         ruta = Path(ruta_destino)
         ruta.parent.mkdir(parents=True, exist_ok=True)
-        impresora = QPrinter(QPrinter.PrinterMode.HighResolution)
-        impresora.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-        impresora.setOutputFileName(str(ruta))
-        impresora.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-
         documento = QTextDocument()
         documento.setHtml(contenido_html)
-        documento.print_(impresora)
+        if QPrinter is not None:
+            impresora = QPrinter(QPrinter.PrinterMode.HighResolution)
+            impresora.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            impresora.setOutputFileName(str(ruta))
+            impresora.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+            documento.print_(impresora)
+        else:
+            escritor = QPdfWriter(str(ruta))
+            escritor.setResolution(300)
+            escritor.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+            documento.print_(escritor)
         return ruta
+
+    def construir_documento_reporte_ejecutivo(
+        self,
+        anio: int,
+        mes: int,
+        ambito: str | None = None,
+        decimales: int = 2,
+        plantilla_id: int = 1,
+        tamano_papel: str = "A4",
+    ) -> dict[str, object]:
+        tablero = self.servicio_finanzas.obtener_resumen_tablero(anio, mes, ambito)
+        saldos = self.servicio_finanzas.obtener_saldos_cuentas(ambito)
+        mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
+        desde = f"{anio:04d}-{mes:02d}-01"
+        hasta = f"{anio:04d}-{mes:02d}-31"
+        filtros: dict[str, object] = {"desde": desde, "hasta": hasta}
+        if ambito:
+            filtros["ambito"] = ambito
+        movimientos = self.servicio_finanzas.listar_movimientos(filtros)
+        simbolo = str(tablero["simbolo_principal"])
+        moneda = str(tablero["moneda_principal"])
+        nombre_mes = MESES_ES[max(1, min(mes, 12)) - 1]
+        etiqueta_ambito = (ambito or "Consolidado").capitalize()
+
+        return {
+            "ambito": ambito or "personal",
+            "tipo": "reporte_financiero",
+            "titulo_reporte": "Reporte Financiero Ejecutivo",
+            "subtitulo_reporte": f"{nombre_mes} de {anio} · Ámbito: {etiqueta_ambito} · Moneda base: {moneda} ({simbolo})",
+            "numero_correlativo": f"{anio:04d}-{mes:02d}",
+            "fecha_emision": date.today().isoformat(),
+            "moneda_codigo": moneda,
+            "plantilla_id": max(1, min(int(plantilla_id or 1), 5)),
+            "tamano_papel": tamano_papel,
+            "kpis": [
+                {"etiqueta": "Ingresos", "valor": f"{simbolo} {formatear_monto_contable(tablero['ingresos'], decimales)}"},
+                {"etiqueta": "Gastos", "valor": f"{simbolo} {formatear_monto_contable(tablero['gastos'], decimales)}"},
+                {"etiqueta": "Flujo neto", "valor": f"{simbolo} {formatear_monto_contable(tablero['ahorro_neto'], decimales)}"},
+                {"etiqueta": "Liquidez", "valor": f"{simbolo} {formatear_monto_contable(tablero['liquidez_cuentas'], decimales)}"},
+                {"etiqueta": "Patrimonio", "valor": f"{simbolo} {formatear_monto_contable(tablero['patrimonio_neto'], decimales)}"},
+            ],
+            "secciones_tablas": [
+                {
+                    "titulo": "Saldos por cuenta",
+                    "columnas": ["Cuenta", "Tipo", "Moneda", "Saldo actual"],
+                    "filas": [
+                        [
+                            str(s["nombre"]),
+                            str(s["tipo"]).capitalize(),
+                            str(s["codigo_moneda"]),
+                            f"{s['simbolo_moneda']} {formatear_monto_contable(s['saldo_actual'], decimales)}",
+                        ]
+                        for s in saldos
+                    ]
+                    or [["Sin cuentas registradas", "—", "—", "—"]],
+                },
+                {
+                    "titulo": "Ejecución presupuestaria",
+                    "columnas": ["Categoría", "Presupuesto", "Gastado", "%"],
+                    "filas": [
+                        [
+                            str(e["categoria"]),
+                            f"{simbolo} {formatear_monto_contable(e['presupuesto'], decimales)}",
+                            f"{simbolo} {formatear_monto_contable(e['gastado'], decimales)}",
+                            f"{formatear_monto_contable(e['porcentaje'], 2)} %",
+                        ]
+                        for e in tablero["ejecucion_presupuestaria"]
+                        if convertir_a_decimal(str(e["presupuesto"])) > Decimal("0.00")
+                        or convertir_a_decimal(str(e["gastado"])) > Decimal("0.00")
+                    ]
+                    or [["Sin ejecución presupuestaria", "—", "—", "0,00 %"]],
+                },
+                {
+                    "titulo": "Movimientos del periodo",
+                    "columnas": ["Fecha", "Tipo", "Cuenta", "Categoría", "Monto", "Descripción"],
+                    "filas": [
+                        [
+                            str(f["fecha"]),
+                            str(f["tipo"]).capitalize(),
+                            str(f["cuenta_origen_nombre"] or "—"),
+                            str(f["categoria_nombre"] or "—"),
+                            self._formatear_monto_con_simbolo(f["monto"], str(f["codigo_moneda"]), mapa_monedas, decimales=decimales),
+                            str(f["descripcion"] or ""),
+                        ]
+                        for f in movimientos
+                    ]
+                    or [["—", "—", "—", "—", "—", "Sin movimientos en este periodo"]],
+                },
+            ],
+        }
+
+    def construir_documento_reporte_movimientos(
+        self,
+        ambito: str | None = None,
+        filtros: dict[str, object] | None = None,
+        decimales: int = 2,
+        plantilla_id: int = 1,
+        tamano_papel: str = "A4",
+    ) -> tuple[dict[str, object], int]:
+        criterios = dict(filtros or {})
+        if ambito and "ambito" not in criterios:
+            criterios["ambito"] = ambito
+        filas = self.servicio_finanzas.listar_movimientos(criterios or None)
+        mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
+        etiqueta_ambito = (ambito or "Consolidado").capitalize()
+        doc = {
+            "ambito": ambito or "personal",
+            "tipo": "reporte_financiero",
+            "titulo_reporte": "Libro de Movimientos",
+            "subtitulo_reporte": f"Ámbito: {etiqueta_ambito} · Generado: {date.today().isoformat()} · Registros: {len(filas)}",
+            "numero_correlativo": date.today().isoformat(),
+            "fecha_emision": date.today().isoformat(),
+            "moneda_codigo": "MULTI",
+            "plantilla_id": max(1, min(int(plantilla_id or 1), 5)),
+            "tamano_papel": tamano_papel,
+            "kpis": [{"etiqueta": "Total registros", "valor": str(len(filas))}],
+            "secciones_tablas": [
+                {
+                    "titulo": "Movimientos registrados",
+                    "columnas": ["Fecha", "Tipo", "Estado", "Cuenta", "Categoría", "Monto", "Descripción"],
+                    "filas": [
+                        [
+                            str(f["fecha"]),
+                            str(f["tipo"]).capitalize(),
+                            str(f["estado_pago"]).capitalize(),
+                            str(f["cuenta_origen_nombre"] or "—"),
+                            str(f["categoria_nombre"] or "—"),
+                            self._formatear_monto_con_simbolo(f["monto"], str(f["codigo_moneda"]), mapa_monedas, decimales=decimales),
+                            str(f["descripcion"] or ""),
+                        ]
+                        for f in filas
+                    ]
+                    or [["—", "—", "—", "—", "—", "—", "Sin movimientos registrados"]],
+                }
+            ],
+        }
+        return doc, len(filas)
+
+    def construir_documento_estado_cuenta(
+        self,
+        id_cuenta: int,
+        desde: str | None = None,
+        hasta: str | None = None,
+        incluir_pendientes: bool = False,
+        decimales: int = 2,
+        plantilla_id: int = 1,
+        tamano_papel: str = "A4",
+    ) -> dict[str, object]:
+        estado = self.servicio_finanzas.obtener_estado_cuenta(
+            id_cuenta,
+            desde=desde,
+            hasta=hasta,
+            incluir_pendientes=incluir_pendientes,
+        )
+        cuenta = estado["cuenta"]
+        simb = str(cuenta["simbolo_moneda"])
+        cod = str(cuenta["codigo_moneda"])
+        rango = (
+            f"{estado['desde']} al {estado['hasta']}"
+            if (estado["desde"] and estado["hasta"])
+            else "Historial completo"
+        )
+        return {
+            "ambito": str(cuenta["ambito"]),
+            "tipo": "reporte_financiero",
+            "titulo_reporte": f"Estado de Cuenta · {cuenta['nombre']}",
+            "subtitulo_reporte": f"Cuenta {str(cuenta['tipo']).capitalize()} ({cod}) · Periodo: {rango}",
+            "numero_correlativo": date.today().isoformat(),
+            "fecha_emision": date.today().isoformat(),
+            "moneda_codigo": cod,
+            "plantilla_id": max(1, min(int(plantilla_id or 1), 5)),
+            "tamano_papel": tamano_papel,
+            "kpis": [
+                {"etiqueta": "Apertura", "valor": f"{simb} {formatear_monto_contable(estado['saldo_apertura'], decimales)}"},
+                {"etiqueta": "Entradas (+)", "valor": f"{simb} {formatear_monto_contable(estado['total_ingresos'], decimales)}"},
+                {"etiqueta": "Salidas (−)", "valor": f"{simb} {formatear_monto_contable(estado['total_egresos'], decimales)}"},
+                {"etiqueta": "Saldo final", "valor": f"{simb} {formatear_monto_contable(estado['saldo_final'], decimales)}"},
+                {"etiqueta": "Conciliado", "valor": f"{simb} {formatear_monto_contable(estado['saldo_conciliado'], decimales)}"},
+            ],
+            "secciones_tablas": [
+                {
+                    "titulo": "Detalle con saldo corrido",
+                    "columnas": ["Fecha", "✓", "Concepto", "Categoría", "Entrada (+)", "Salida (−)", "Saldo corrido"],
+                    "filas": [
+                        [
+                            str(ln["fecha"]),
+                            "✓" if ln["conciliado"] else "—",
+                            str(ln["detalle_movimiento"]),
+                            str(ln["categoria_nombre"] or "—"),
+                            f"{simb} {formatear_monto_contable(ln['entrada'], decimales)}" if convertir_a_decimal(ln["entrada"]) > Decimal("0.00") else "—",
+                            f"{simb} {formatear_monto_contable(ln['salida'], decimales)}" if convertir_a_decimal(ln["salida"]) > Decimal("0.00") else "—",
+                            f"{simb} {formatear_monto_contable(ln['saldo_corrido'], decimales)}",
+                        ]
+                        for ln in estado["lineas"]
+                    ]
+                    or [["—", "—", "Sin movimientos en el periodo", "—", "—", "—", "—"]],
+                }
+            ],
+        }
 
     @staticmethod
     def _formatear_monto_con_simbolo(

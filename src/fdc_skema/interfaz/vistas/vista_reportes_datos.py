@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
@@ -25,6 +26,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.impresion_documentos import (
+    imprimir_documento_directo,
+    mostrar_vista_previa_impresion,
+)
+from fdc_skema.interfaz.componentes.renderizador_documentos import (
+    PLANTILLAS_DOCUMENTO,
+    RenderizadorDocumentos,
+)
 from fdc_skema.interfaz.vistas._ayudantes import (
     MESES_LARGOS_ES,
     crear_divisor_vista,
@@ -33,7 +42,13 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     formatear_hora_12,
     obtener_decimales_monto_ui,
 )
+from fdc_skema.interfaz.vistas.vista_documentos import (
+    PanelEmitirDocumento,
+    PanelHistorialDocumentos,
+)
 from fdc_skema.nucleo.compuerta_red import ErrorRedBloqueada, obtener_compuerta_red
+from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+from fdc_skema.nucleo.servicio_plantillas import ServicioPlantillas
 from fdc_skema.nucleo.servicio_ia import (
     ConfiguracionIA,
     ErrorEsquemaIA,
@@ -46,6 +61,8 @@ class VistaReportesDatos(QWidget):
     """Reportes PDF, CSV/ICS, respaldos, gestión de agenda y panel contextual IA."""
 
     cambio_registrado = Signal()
+    miniatura_documento_actualizada = Signal(object, str)
+    alternar_miniatura_solicitado = Signal()
 
     def __init__(
         self,
@@ -54,6 +71,7 @@ class VistaReportesDatos(QWidget):
         servicio_finanzas,
         gestor_ajustes=None,
         gestor_bd=None,
+        gestor_temas=None,
     ) -> None:
         super().__init__()
         self.servicio_agenda = servicio_agenda
@@ -61,6 +79,12 @@ class VistaReportesDatos(QWidget):
         self.servicio_finanzas = servicio_finanzas
         self.gestor_ajustes = gestor_ajustes
         self.gestor_bd = gestor_bd or getattr(servicio_finanzas, "gestor_bd", None)
+        self.gestor_temas = gestor_temas
+        self.servicio_documentos = ServicioDocumentos(
+            self.gestor_bd,
+            servicio_finanzas=self.servicio_finanzas,
+            servicio_agenda=self.servicio_agenda,
+        )
         self._ambito: str | None = None
         self._id_en_edicion: int | None = None
         self._acciones_ia_propuestas: list[dict[str, object]] = []
@@ -71,12 +95,51 @@ class VistaReportesDatos(QWidget):
         diseno.setContentsMargins(10, 10, 10, 10)
         self.pestanas = QTabWidget()
         diseno.addWidget(self.pestanas, 1)
-        self.pestanas.addTab(self._construir_panel_reportes(), "Reportes y Portabilidad")
+        self.panel_emitir_documento = PanelEmitirDocumento(
+            self.servicio_documentos,
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+            gestor_temas=self.gestor_temas,
+        )
+        self.panel_historial_documentos = PanelHistorialDocumentos(
+            self.servicio_documentos,
+            self.servicio_finanzas,
+            gestor_ajustes=self.gestor_ajustes,
+            gestor_temas=self.gestor_temas,
+        )
+        self.panel_emitir_documento.documento_emitido.connect(self._al_cambiar_documentos)
+        self.panel_historial_documentos.cambio_registrado.connect(self._al_cambiar_documentos)
+        self.panel_emitir_documento.miniatura_documento_actualizada.connect(
+            self.miniatura_documento_actualizada.emit
+        )
+        self.panel_historial_documentos.miniatura_documento_actualizada.connect(
+            self.miniatura_documento_actualizada.emit
+        )
+        self.panel_emitir_documento.alternar_miniatura_solicitado.connect(
+            self.alternar_miniatura_solicitado.emit
+        )
+        self.panel_historial_documentos.alternar_miniatura_solicitado.connect(
+            self.alternar_miniatura_solicitado.emit
+        )
+        self.pestanas.addTab(self.panel_emitir_documento, "Emitir Documento")
+        self.pestanas.addTab(self.panel_historial_documentos, "Historial y Control de Documentos")
+        self.pestanas.addTab(self._construir_panel_reportes(), "Reportes Financieros y Datos")
         self.pestanas.addTab(self._construir_panel_agenda(), "Agenda Completa")
         self.pestanas.addTab(self._construir_panel_ia(), "Asistente IA")
 
+    def _al_cambiar_documentos(self) -> None:
+        self.panel_historial_documentos.refrescar_datos(self._ambito)
+        self.cambio_registrado.emit()
+
+    def obtener_imagenes_previa_activa(self) -> tuple[list[object], str]:
+        if self.pestanas.currentIndex() == 1:
+            imagenes, titulo = self.panel_historial_documentos.obtener_imagenes_previa_seleccionada()
+            if imagenes:
+                return imagenes, titulo
+        return self.panel_emitir_documento.obtener_imagenes_previa_actual()
+
     def abrir_subpanel_ia(self) -> None:
-        self.pestanas.setCurrentIndex(2)
+        self.pestanas.setCurrentIndex(4)
         self._actualizar_estado_ia()
 
     # ------------------------------------------------------------------
@@ -92,8 +155,9 @@ class VistaReportesDatos(QWidget):
         superior = QWidget()
         lay = QVBoxLayout(superior)
 
-        grupo_pdf = QGroupBox("Reportes imprimibles PDF (QPrinter)")
-        fila_pdf = QHBoxLayout(grupo_pdf)
+        grupo_pdf = QGroupBox("Reportes imprimibles PDF y directa (QtPrintSupport)")
+        lay_pdf = QVBoxLayout(grupo_pdf)
+        fila_pdf = QHBoxLayout()
         hoy = date.today()
         self.cmb_rep_mes = QComboBox()
         for num, nombre in enumerate(MESES_LARGOS_ES, start=1):
@@ -102,18 +166,39 @@ class VistaReportesDatos(QWidget):
         self.spn_rep_anio = QSpinBox()
         self.spn_rep_anio.setRange(2000, 2100)
         self.spn_rep_anio.setValue(hoy.year)
+        self.cmb_plantilla_reporte = QComboBox()
+        for pid, nombre_p in PLANTILLAS_DOCUMENTO:
+            self.cmb_plantilla_reporte.addItem(f"{pid}. {nombre_p}", str(pid))
         self.boton_pdf_ejecutivo = QPushButton("Reporte financiero ejecutivo PDF")
         self.boton_exportar_pdf = QPushButton("Listado de movimientos PDF")
+        self.boton_previa_impresion_rep = QPushButton("Vista Previa de Impresión")
+        self.boton_imprimir_rep = QPushButton("Imprimir")
         self.boton_pdf_ejecutivo.clicked.connect(self._exportar_pdf_ejecutivo)
         self.boton_exportar_pdf.clicked.connect(self._exportar_pdf_movimientos)
+        self.boton_previa_impresion_rep.clicked.connect(self._vista_previa_impresion_reporte)
+        self.boton_imprimir_rep.clicked.connect(self._imprimir_reporte_directo)
         fila_pdf.addWidget(QLabel("Mes:"))
         fila_pdf.addWidget(self.cmb_rep_mes)
         fila_pdf.addWidget(QLabel("Año:"))
         fila_pdf.addWidget(self.spn_rep_anio)
-        fila_pdf.addStretch(1)
-        fila_pdf.addWidget(self.boton_pdf_ejecutivo)
-        fila_pdf.addWidget(self.boton_exportar_pdf)
+        fila_pdf.addWidget(QLabel("Plantilla:"))
+        fila_pdf.addWidget(self.cmb_plantilla_reporte, 1)
+        lay_pdf.addLayout(fila_pdf)
+
+        fila_pdf_btn = QHBoxLayout()
+        fila_pdf_btn.addWidget(self.boton_pdf_ejecutivo)
+        fila_pdf_btn.addWidget(self.boton_exportar_pdf)
+        fila_pdf_btn.addWidget(self.boton_previa_impresion_rep)
+        fila_pdf_btn.addWidget(self.boton_imprimir_rep)
+        fila_pdf_btn.addStretch(1)
+        lay_pdf.addLayout(fila_pdf_btn)
         lay.addWidget(grupo_pdf)
+
+        atajo_imp_rep = QAction(superior)
+        atajo_imp_rep.setShortcut(QKeySequence("Ctrl+P"))
+        atajo_imp_rep.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        atajo_imp_rep.triggered.connect(self._imprimir_reporte_directo)
+        superior.addAction(atajo_imp_rep)
 
         grupo_archivos = QGroupBox("Intercambio CSV (SHA-256) e iCalendar ICS (RFC 5545)")
         lay_arch = QVBoxLayout(grupo_archivos)
@@ -163,6 +248,77 @@ class VistaReportesDatos(QWidget):
     def _anotar(self, mensaje: str) -> None:
         self.registro_operaciones.appendPlainText(mensaje)
 
+    def _seleccion_plantilla_reporte(self) -> tuple[int, dict[str, object] | None]:
+        dato = str(self.cmb_plantilla_reporte.currentData() or "1")
+        if dato.startswith("personalizada:") and self.gestor_bd is not None:
+            if not self.gestor_bd.tiene_boveda or self.gestor_bd.boveda_desbloqueada:
+                pid = int(dato.split(":", 1)[1])
+                return 1, ServicioPlantillas(self.gestor_bd).obtener_plantilla(pid)
+        return (int(dato) if dato.isdigit() else 1), None
+
+    def _poblar_plantillas_reporte(self) -> None:
+        ambito_rep = "negocio" if self._ambito == "negocio" else "personal"
+        self.cmb_plantilla_reporte.blockSignals(True)
+        self.cmb_plantilla_reporte.clear()
+        for pid, nombre_p in PLANTILLAS_DOCUMENTO:
+            self.cmb_plantilla_reporte.addItem(f"{pid}. {nombre_p}", str(pid))
+        if self.gestor_bd is not None and (not self.gestor_bd.tiene_boveda or self.gestor_bd.boveda_desbloqueada):
+            for item in ServicioPlantillas(self.gestor_bd).listar_plantillas(ambito_rep, "reporte_financiero"):
+                etiq = "Membrete" if item["modo"] == "membrete_imagen" else "HTML"
+                self.cmb_plantilla_reporte.addItem(f"★ {item['nombre']} ({etiq})", f"personalizada:{item['id']}")
+        if self.gestor_ajustes is not None:
+            pref = self.gestor_ajustes.obtener_preferencia_plantilla(ambito_rep, "reporte_financiero")
+            idx = self.cmb_plantilla_reporte.findData(pref["seleccion"])
+            if idx >= 0:
+                self.cmb_plantilla_reporte.setCurrentIndex(idx)
+        self.cmb_plantilla_reporte.blockSignals(False)
+
+    def _vista_previa_impresion_reporte(self) -> None:
+        mes = int(self.cmb_rep_mes.currentData() or date.today().month)
+        anio = self.spn_rep_anio.value()
+        pid, plantilla_pers = self._seleccion_plantilla_reporte()
+        doc = self.servicio_archivos.construir_documento_reporte_ejecutivo(
+            anio, mes, self._ambito, decimales=obtener_decimales_monto_ui(), plantilla_id=pid
+        )
+        perfil = (
+            self.gestor_ajustes.obtener_datos_perfil(self._ambito)
+            if self.gestor_ajustes is not None
+            else {}
+        )
+        acento = self.gestor_temas.paleta_activa().acento if self.gestor_temas is not None else "#0F4C81"
+        mostrar_vista_previa_impresion(
+            self,
+            RenderizadorDocumentos(),
+            doc,
+            perfil_emisor=perfil,
+            acento_tema=acento,
+            decimales=obtener_decimales_monto_ui(),
+            plantilla_personalizada=plantilla_pers,
+        )
+
+    def _imprimir_reporte_directo(self) -> None:
+        mes = int(self.cmb_rep_mes.currentData() or date.today().month)
+        anio = self.spn_rep_anio.value()
+        pid, plantilla_pers = self._seleccion_plantilla_reporte()
+        doc = self.servicio_archivos.construir_documento_reporte_ejecutivo(
+            anio, mes, self._ambito, decimales=obtener_decimales_monto_ui(), plantilla_id=pid
+        )
+        perfil = (
+            self.gestor_ajustes.obtener_datos_perfil(self._ambito)
+            if self.gestor_ajustes is not None
+            else {}
+        )
+        acento = self.gestor_temas.paleta_activa().acento if self.gestor_temas is not None else "#0F4C81"
+        imprimir_documento_directo(
+            self,
+            RenderizadorDocumentos(),
+            doc,
+            perfil_emisor=perfil,
+            acento_tema=acento,
+            decimales=obtener_decimales_monto_ui(),
+            plantilla_personalizada=plantilla_pers,
+        )
+
     def _exportar_pdf_ejecutivo(self) -> None:
         ruta, _ = QFileDialog.getSaveFileName(
             self,
@@ -179,15 +335,20 @@ class VistaReportesDatos(QWidget):
             perfil = (
                 self.gestor_ajustes.obtener_datos_perfil(self._ambito)
                 if self.gestor_ajustes is not None
-                else None
+                else {}
             )
-            destino = self.servicio_archivos.exportar_reporte_financiero_pdf(
+            pid, plantilla_pers = self._seleccion_plantilla_reporte()
+            doc = self.servicio_archivos.construir_documento_reporte_ejecutivo(
+                anio, mes, self._ambito, decimales=obtener_decimales_monto_ui(), plantilla_id=pid
+            )
+            acento = self.gestor_temas.paleta_activa().acento if self.gestor_temas is not None else "#0F4C81"
+            destino, _ = RenderizadorDocumentos().exportar_documento_pdf(
                 Path(ruta),
-                anio,
-                mes,
-                self._ambito,
+                doc,
+                perfil_emisor=perfil,
+                acento_tema=acento,
                 decimales=obtener_decimales_monto_ui(),
-                datos_perfil=perfil,
+                plantilla_personalizada=plantilla_pers,
             )
             self._anotar(f"PDF ejecutivo generado: {destino}")
             QMessageBox.information(self, "FDC-SKEMA", f"Reporte PDF generado en {destino}.")
@@ -693,6 +854,9 @@ class VistaReportesDatos(QWidget):
             for columna, texto in enumerate(valores):
                 self.tabla.setItem(indice, columna, QTableWidgetItem(texto))
 
+        self.panel_emitir_documento.refrescar_datos(ambito)
+        self.panel_historial_documentos.refrescar_datos(ambito)
+        self._poblar_plantillas_reporte()
         self._actualizar_estado_ia()
 
 

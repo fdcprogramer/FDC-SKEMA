@@ -23,6 +23,7 @@ COMANDO_PLEGAR_AGENDA = "PLEGAR_AGENDA"
 COMANDO_BLOQUEAR_BOVEDA = "BLOQUEAR_BOVEDA"
 COMANDO_ABRIR_PERSONAL = "ABRIR_PERSONAL"
 COMANDO_ABRIR_NEGOCIO = "ABRIR_NEGOCIO"
+COMANDO_DICTAR_VOZ = "DICTAR_VOZ"
 
 SERVICIO_PORTAL = "org.freedesktop.portal.Desktop"
 RUTA_PORTAL = "/org/freedesktop/portal/desktop"
@@ -49,6 +50,7 @@ class GestorAtajos(QObject):
     bloqueo_solicitado = Signal()
     ambito_personal_solicitado = Signal()
     ambito_negocio_solicitado = Signal()
+    dictado_voz_solicitado = Signal()
 
     def __init__(self, nombre_servidor: str = "fdc-skema.sock") -> None:
         super().__init__()
@@ -69,6 +71,7 @@ class GestorAtajos(QObject):
         )
         self._ruta_sesion_portal: str | None = None
         self._secuencia_pendiente: str = ""
+        self._secuencia_voz_pendiente: str = "Ctrl+Alt+M"
         self._rutas_solicitud_conectadas: set[str] = set()
         self._senal_activado_conectada: bool = False
         self._senal_kde_conectada: bool = False
@@ -131,6 +134,8 @@ class GestorAtajos(QObject):
             self.ambito_personal_solicitado.emit()
         elif comando == COMANDO_ABRIR_NEGOCIO:
             self.ambito_negocio_solicitado.emit()
+        elif comando == COMANDO_DICTAR_VOZ:
+            self.dictado_voz_solicitado.emit()
 
     # ------------------------------------------------------------------
     # Registro nativo KDE Plasma 6 (org.kde.kglobalaccel)
@@ -164,7 +169,7 @@ class GestorAtajos(QObject):
                     f"{INTERFAZ_KGLOBALACCEL}.setShortcut",
                     arg_accion,
                     arg_tecla,
-                    "uint32 6",
+                    "uint32 4",
                 ],
                 check=False,
                 capture_output=True,
@@ -180,6 +185,7 @@ class GestorAtajos(QObject):
         secuencia_agenda: str = "Ctrl+Alt+A",
         secuencia_frente: str = "Ctrl+Alt+S",
         secuencia_fondo: str = "Ctrl+Alt+F",
+        secuencia_voz: str = "Ctrl+Alt+M",
     ) -> bool:
         if (
             not os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip()
@@ -213,6 +219,7 @@ class GestorAtajos(QObject):
             ("alternar_agenda", "Alternar agenda FDC-SKEMA", secuencia_agenda or "Ctrl+Alt+A"),
             ("traer_frente", "Traer widget encima", secuencia_frente or "Ctrl+Alt+S"),
             ("enviar_fondo", "Enviar widget al fondo", secuencia_fondo or "Ctrl+Alt+F"),
+            ("dictar_voz", "Comando de asistencia por voz", secuencia_voz or "Ctrl+Alt+M"),
         ):
             qs = QKeySequence(secuencia_texto.strip())
             if not qs.isEmpty():
@@ -260,6 +267,8 @@ class GestorAtajos(QObject):
             self.ambito_personal_solicitado.emit()
         elif accion == "abrir_negocio":
             self.ambito_negocio_solicitado.emit()
+        elif accion == "dictar_voz":
+            self.dictado_voz_solicitado.emit()
 
     # ------------------------------------------------------------------
     # Respaldo Portal XDG Wayland (org.freedesktop.portal.GlobalShortcuts)
@@ -310,13 +319,15 @@ class GestorAtajos(QObject):
         secuencia: str,
         secuencia_frente: str = "Ctrl+Alt+S",
         secuencia_fondo: str = "Ctrl+Alt+F",
+        secuencia_voz: str = "Ctrl+Alt+M",
     ) -> None:
-        if self.registrar_atajos_globales_kde(secuencia, secuencia_frente, secuencia_fondo):
+        if self.registrar_atajos_globales_kde(secuencia, secuencia_frente, secuencia_fondo, secuencia_voz):
             return
         if not self._conexion_dbus.isConnected() or not self._portal.isValid():
             return
 
         self._secuencia_pendiente = secuencia.strip() or "Ctrl+Alt+A"
+        self._secuencia_voz_pendiente = secuencia_voz.strip() or "Ctrl+Alt+M"
         self._registrar_aplicacion_en_portal()
         self._cerrar_sesion_portal_anterior()
 
@@ -378,7 +389,12 @@ class GestorAtajos(QObject):
                 "id": "alternar_agenda",
                 "description": "Alternar agenda FDC-SKEMA",
                 "preferred_trigger": self._secuencia_pendiente or "Ctrl+Alt+A",
-            }
+            },
+            {
+                "id": "dictar_voz",
+                "description": "Comando de asistencia por voz",
+                "preferred_trigger": self._secuencia_voz_pendiente or "Ctrl+Alt+M",
+            },
         ]
         respuesta_enlace = self._portal.call(
             "BindShortcuts",
@@ -413,6 +429,9 @@ class GestorAtajos(QObject):
                 if arg == "abrir_negocio":
                     self.ambito_negocio_solicitado.emit()
                     return
+                if arg == "dictar_voz":
+                    self.dictado_voz_solicitado.emit()
+                    return
 
 
 def _extraer_ruta_objeto(valor: Any) -> str:
@@ -426,6 +445,7 @@ __all__ = [
     "COMANDO_ABRIR_PERSONAL",
     "COMANDO_ALTERNAR_AGENDA",
     "COMANDO_BLOQUEAR_BOVEDA",
+    "COMANDO_DICTAR_VOZ",
     "COMANDO_ENVIAR_FONDO",
     "COMANDO_PLEGAR_AGENDA",
     "COMANDO_TRAER_FRENTE",

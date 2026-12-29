@@ -73,6 +73,8 @@ class VistaOperaciones(QWidget):
         self.contacto_identificacion = QLineEdit()
         self.contacto_telefono = QLineEdit()
         self.contacto_correo = QLineEdit()
+        self.contacto_telegram = QLineEdit()
+        self.contacto_telegram.setPlaceholderText("@usuario o t.me/usuario")
         self.contacto_direccion = QLineEdit()
         self.contacto_notas = QLineEdit()
         formulario.addRow("Nombre", self.contacto_nombre)
@@ -80,6 +82,7 @@ class VistaOperaciones(QWidget):
         formulario.addRow("Identificación", self.contacto_identificacion)
         formulario.addRow("Teléfono", self.contacto_telefono)
         formulario.addRow("Correo", self.contacto_correo)
+        formulario.addRow("Telegram", self.contacto_telegram)
         formulario.addRow("Dirección", self.contacto_direccion)
         formulario.addRow("Notas", self.contacto_notas)
         lay_sup.addLayout(formulario)
@@ -109,7 +112,7 @@ class VistaOperaciones(QWidget):
         lay_sup.addLayout(fila)
 
         self.tabla_contactos = crear_tabla_sola_seleccion(
-            ["ID", "Nombre", "Relación", "Identificación", "Teléfono", "Correo", "Dirección"]
+            ["ID", "Nombre", "Relación", "Identificación", "Teléfono", "Correo", "Telegram", "Dirección"]
         )
         self.tabla_contactos.setColumnHidden(0, True)
         self.tabla_contactos.itemSelectionChanged.connect(self._cargar_contacto_seleccionado)
@@ -124,6 +127,7 @@ class VistaOperaciones(QWidget):
             "identificacion": self.contacto_identificacion.text().strip(),
             "telefono": self.contacto_telefono.text().strip(),
             "correo": self.contacto_correo.text().strip(),
+            "telegram": self.contacto_telegram.text().strip(),
             "direccion": self.contacto_direccion.text().strip(),
             "notas": self.contacto_notas.text().strip(),
             "ambito": self._ambito or "negocio",
@@ -183,7 +187,8 @@ class VistaOperaciones(QWidget):
         self.contacto_identificacion.setText(self.tabla_contactos.item(fila, 3).text())
         self.contacto_telefono.setText(self.tabla_contactos.item(fila, 4).text())
         self.contacto_correo.setText(self.tabla_contactos.item(fila, 5).text())
-        self.contacto_direccion.setText(self.tabla_contactos.item(fila, 6).text())
+        self.contacto_telegram.setText(self.tabla_contactos.item(fila, 6).text())
+        self.contacto_direccion.setText(self.tabla_contactos.item(fila, 7).text())
         registros = self.servicio_finanzas.listar_contactos()
         registro = next(
             (c for c in registros if int(c["id"]) == int(self.tabla_contactos.item(fila, 0).text())),
@@ -391,6 +396,7 @@ class VistaOperaciones(QWidget):
                 str(contacto["identificacion"] or ""),
                 str(contacto["telefono"] or ""),
                 str(contacto["correo"] or ""),
+                str(contacto["telegram"] or ""),
                 str(contacto["direccion"] or ""),
             )
             for columna, texto in enumerate(valores):

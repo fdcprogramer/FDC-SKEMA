@@ -369,7 +369,7 @@ def main() -> None:
             gestor_bd=gestor_bd,
             gestor_temas=gestor_temas,
         )
-        _asegurar(dialogo_cfg.pestanas.count() == 6, "DialogoConfiguracion no tiene 6 pestañas.")
+        _asegurar(dialogo_cfg.pestanas.count() == 8, "DialogoConfiguracion no tiene 8 pestañas.")
         _verificar_splitters_no_colapsables(dialogo_cfg, "DialogoConfiguracion")
         _asegurar(
             dialogo_cfg.hora_inicio.value() == 6 and dialogo_cfg.hora_fin.value() == 21,
@@ -1114,17 +1114,19 @@ def main() -> None:
         widget.solicitar_panel.disconnect(_abrir_panel_exclusivo)
         widget.hide()
 
-        # Pestañas contextuales Personal vs Empresa, Ctrl+1..7 y capacidad de endeudamiento
+        # Pestañas contextuales Personal vs Empresa, Ctrl+1..9/0 y capacidad de endeudamiento
         opciones_personal = ventana.titulos_pestanas_superiores()
         _asegurar(
-            len(opciones_personal) == 7
+            len(opciones_personal) == 8
             and "Estados de Cuenta" in opciones_personal
             and "Capacidad de Endeudamiento" in opciones_personal
+            and "Tablero Kanban" in opciones_personal
+            and "Documentos y Reportes" in opciones_personal
             and "Contactos e Inventario" not in opciones_personal
             and "Asistente IA" not in opciones_personal,
             f"Pestañas Personal inesperadas: {opciones_personal}",
         )
-        indices_esperados = (0, 1, 2, 7, 4, 6, 5)
+        indices_esperados = (0, 1, 2, 7, 4, 6, 8, 5)
         for pos, vista_esperada in enumerate(indices_esperados):
             ventana._atajos_pestanas[pos].trigger()
             _procesar_eventos(app)
@@ -1161,10 +1163,12 @@ def main() -> None:
         _procesar_eventos(app)
         opciones_negocio = ventana.titulos_pestanas_superiores()
         _asegurar(
-            len(opciones_negocio) == 8
+            len(opciones_negocio) == 9
             and "Estados de Cuenta" in opciones_negocio
             and "Contactos e Inventario" in opciones_negocio
             and "Capacidad de Endeudamiento" in opciones_negocio
+            and "Tablero Kanban" in opciones_negocio
+            and "Documentos y Reportes" in opciones_negocio
             and ventana.boton_ambito_negocio.text() == "Empresa",
             f"Pestañas Empresa inesperadas: {opciones_negocio}",
         )
@@ -1172,14 +1176,20 @@ def main() -> None:
         ajustes.permiso_ia_analisis = True
         ventana.actualizar_configuracion()
         titulos_ia = ventana.titulos_pestanas_superiores()
-        _asegurar("Asistente IA" in titulos_ia, "No apareció 'Asistente IA' al habilitar permiso_ia_analisis.")
+        _asegurar("Asistente IA" in titulos_ia and len(titulos_ia) == 10, "No apareció 'Asistente IA' (10.ª pestaña) al habilitar permiso_ia_analisis.")
         idx_ia = titulos_ia.index("Asistente IA")
         ventana._atajos_pestanas[idx_ia].trigger()
         _procesar_eventos(app)
         _asegurar(
-            ventana.vista_reportes.pestanas.currentIndex() == 2,
-            "Seleccionar 'Asistente IA' con Ctrl+N no abrió la pestaña de IA en VistaReportesDatos.",
+            ventana.vista_reportes.pestanas.currentIndex() == 4,
+            "Seleccionar 'Asistente IA' con Ctrl+0 no abrió la pestaña de IA en VistaReportesDatos.",
         )
+        ventana.ciclar_pestana_superior(+1)
+        _procesar_eventos(app)
+        _asegurar(ventana.barra_pestanas.currentIndex() == 0, "Ctrl+Tab no cicló a la primera pestaña.")
+        ventana.ciclar_pestana_superior(-1)
+        _procesar_eventos(app)
+        _asegurar(ventana.barra_pestanas.currentIndex() == 9, "Ctrl+Shift+Tab no cicló a la última pestaña.")
 
         # Comparador de deudas en 3 estrategias
         ventana.abrir_en_ambito("personal")
@@ -1699,7 +1709,8 @@ def main() -> None:
             and "Transactions" in titulos_en
             and "Account Statements" in titulos_en
             and "Debt Capacity" in titulos_en
-            and "Reports & Data" in titulos_en
+            and "Kanban Board" in titulos_en
+            and "Documents & Reports" in titulos_en
             and ventana.boton_plegar.text() == "Minimize (Esc)",
             f"VentanaEspacioTrabajo no se tradujo completamente al inglés: {ventana.windowTitle()} / {titulos_en} / {ventana.boton_plegar.text()}",
         )
@@ -1951,7 +1962,399 @@ def main() -> None:
             hilo_tasas.join(timeout=2)
 
         print("OK [14/14]: Fijación permanente de esquina del widget tras desplegar y replegar (Esc) validada.")
-        print("EXITO TOTAL: 14/14 bloques de la prueba UI offscreen aprobados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 15 (v0.2.0): 5 plantillas PDF/PNG 300 DPI (45 líneas multipágina + térmicos),
+        # QClipboard antes de openUrl, Kanban UI + Archivo Histórico y HUD de voz sin foco
+        # ------------------------------------------------------------------
+        from fdc_skema.interfaz.componentes.indicador_voz import IndicadorVozFlotante
+        from fdc_skema.interfaz.componentes.renderizador_documentos import RenderizadorDocumentos
+        from fdc_skema.nucleo.mensajeria_web import (
+            compartir_documento_mensajeria,
+            construir_uri_whatsapp,
+        )
+        from fdc_skema.nucleo.servicio_voz import ServicioVoz
+
+        render = RenderizadorDocumentos()
+        lineas_45 = [
+            {
+                "codigo_sku": f"SKU-{i:03d}",
+                "descripcion": f"Servicio técnico especializado ítem #{i}",
+                "cantidad": "1.00",
+                "precio_unitario": "10.00",
+                "descuento_pct": "0.00",
+                "impuesto_pct": "16.00",
+                "total_linea": "11.60",
+            }
+            for i in range(1, 46)
+        ]
+        doc_base_pdf = {
+            "ambito": "negocio",
+            "tipo": "factura",
+            "numero_correlativo": "FAC-0045",
+            "fecha_emision": "2026-12-28",
+            "fecha_compromiso": "2027-01-05",
+            "receptor_nombre": "Industrias Prueba C.A.",
+            "receptor_documento": "J-12345678-9",
+            "receptor_telefono": "+584125551234",
+            "receptor_correo": "compras@industrias.test",
+            "receptor_telegram": "@industrias_test",
+            "receptor_direccion": "Zona Industrial Norte",
+            "moneda_codigo": "EUR",
+            "subtotal": "450.00",
+            "descuento_total": "0.00",
+            "impuesto_total": "72.00",
+            "total": "522.00",
+            "estado": "pendiente",
+            "color_primario": "#0F4C81",
+            "notas_pie": "Validez 15 días. Entrega inmediata.",
+        }
+        for pid in (1, 2, 3, 4, 5):
+            papel_p = "TERMICO_80" if pid == 5 else "CARTA"
+            doc_p = dict(
+                doc_base_pdf,
+                plantilla_id=pid,
+                tamano_papel=papel_p,
+                lineas=lineas_45 if pid == 1 else lineas_45[:4],
+            )
+            ruta_p = base_tmp / f"plantilla_{pid}.pdf"
+            destino_p, num_pags = render.exportar_documento_pdf(
+                ruta_p, doc_p, perfil_emisor={"nombre": "FDC Test"}
+            )
+            crudo_p = destino_p.read_bytes()
+            _asegurar(crudo_p.startswith(b"%PDF-"), f"Plantilla {pid} no generó PDF válido.")
+            _asegurar((destino_p.stat().st_mode & 0o777) == 0o600, f"PDF plantilla {pid} sin permisos 0600.")
+            if pid == 1:
+                _asegurar(num_pags >= 2, f"Documento de 45 líneas debía generar >=2 páginas, generó {num_pags}.")
+        for papel_term in ("TERMICO_80", "TERMICO_58"):
+            doc_t = dict(doc_base_pdf, plantilla_id=5, tamano_papel=papel_term, lineas=lineas_45[:6])
+            ruta_t = base_tmp / f"ticket_{papel_term}.pdf"
+            destino_t, _p = render.exportar_documento_pdf(ruta_t, doc_t)
+            _asegurar(destino_t.read_bytes().startswith(b"%PDF-"), f"Ticket {papel_term} inválido.")
+
+        # Wayland strict order: QClipboard imageData sin text ANTES de openUrl
+        img_doc = render.renderizar_primera_pagina_imagen(
+            dict(doc_base_pdf, plantilla_id=1, tamano_papel="CARTA", lineas=lineas_45[:3])
+        )
+        _asegurar(not img_doc.isNull(), "renderizar_primera_pagina_imagen devolvió QImage nula.")
+        orden_wayland: list[tuple[bool, bool, str]] = []
+
+        def _abridor_espia(qurl) -> bool:
+            mime_cb = QApplication.clipboard().mimeData()
+            orden_wayland.append(
+                (bool(mime_cb and mime_cb.hasImage()), bool(mime_cb and mime_cb.hasText()), qurl.toString())
+            )
+            return True
+
+        compartir_documento_mensajeria(
+            construir_uri_whatsapp("04125551234", "Factura lista", "VE"),
+            imagen_documento=img_doc,
+            abridor_url_fn=_abridor_espia,
+        )
+        _asegurar(
+            len(orden_wayland) == 1
+            and orden_wayland[0][0] is True
+            and orden_wayland[0][1] is False
+            and orden_wayland[0][2].startswith("https://wa.me/584125551234?text="),
+            f"Secuencia Wayland QClipboard->openUrl falló: {orden_wayland}",
+        )
+        QApplication.clipboard().clear()
+
+        # Kanban UI (exactamente 3 columnas) + Archivo Histórico en DialogoConfiguracion
+        ventana.abrir_en_ambito("personal")
+        _procesar_eventos(app)
+        _asegurar(
+            ventana.vista_kanban.divisor_columnas.count() == 3,
+            "VistaKanban debe tener exactamente 3 columnas (nunca 4.ª columna).",
+        )
+        ventana.vista_kanban.ed_titulo_rapido.setText("Revisar estado mensual")
+        ventana.vista_kanban._crear_rapido()
+        tarjetas_act = ventana.vista_kanban.servicio_kanban.listar_tarjetas_activas("personal")
+        _asegurar(len(tarjetas_act) == 1, "No se creó la tarjeta Kanban desde la UI.")
+        id_tk_ui = int(tarjetas_act[0]["id"])
+        ventana.vista_kanban._mover_tarjeta(id_tk_ui, +1)
+        ventana.vista_kanban._mover_tarjeta(id_tk_ui, +1)
+        ventana.vista_kanban._archivar_tarjeta(id_tk_ui)
+        dialogo_cfg.abrir_en_seccion("archivo")
+        dialogo_cfg._refrescar_archivo_historico()
+        _asegurar(
+            dialogo_cfg.tabla_archivo_historico.rowCount() >= 1,
+            "Archivo Histórico en Configuración no mostró la tarjeta archivada.",
+        )
+        dialogo_cfg.tabla_archivo_historico.selectRow(0)
+        dialogo_cfg._restaurar_archivo_historico()
+        _asegurar(
+            len(ventana.vista_kanban.servicio_kanban.listar_tarjetas_activas("personal")) == 1,
+            "Restaurar desde Archivo Histórico en Configuración falló.",
+        )
+
+        # Vista previa en miniatura del documento justo en el área de la calculadora con Ctrl+Alt+V
+        _asegurar(
+            not ventana.lienzo.vista_previa_documento_activa(),
+            "LienzoCuaderno debe iniciar mostrando la calculadora contable.",
+        )
+        ventana._atajo_vista_previa_doc.trigger()
+        _procesar_eventos(app)
+        _asegurar(
+            ventana.lienzo.vista_previa_documento_activa()
+            and ventana.lienzo.visor_documento_miniatura.tiene_paginas,
+            "Ctrl+Alt+V debe abrir la vista previa en miniatura del documento en el área de la calculadora.",
+        )
+        _asegurar(
+            not ventana.lienzo.visor_documento_miniatura.grab().isNull(),
+            "El renderizado de VisorMiniaturaDocumento en miniatura es nulo.",
+        )
+        ventana._atajo_vista_previa_doc.trigger()
+        _procesar_eventos(app)
+        _asegurar(
+            not ventana.lienzo.vista_previa_documento_activa(),
+            "Pulsar Ctrl+Alt+V de nuevo debe devolver la calculadora contable.",
+        )
+
+        # Indicador de voz sin robo de foco y degradación limpia en offscreen
+        hud_voz = IndicadorVozFlotante()
+        _asegurar(
+            bool(hud_voz.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+            and hud_voz.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating),
+            "IndicadorVozFlotante debe configurar WindowDoesNotAcceptFocus y WA_ShowWithoutActivating.",
+        )
+        hud_voz.mostrar_mensaje("Escuchando dictado…", permitir_deshacer=True)
+        _procesar_eventos(app)
+        hud_voz.hide()
+        sv_ui = ServicioVoz(ajustes, gestor_bd, CompuertaRed(), app)
+        res_voz = sv_ui.probar_sonido_y_voz()
+        sv_ui.cerrar()
+        _asegurar(isinstance(res_voz, dict) and "tono" in res_voz and "voz" in res_voz, "Prueba voz offscreen falló.")
+
+        # Aviso de actualización disponible (widget flotante + panel desplegado + diálogo + descartar)
+        from fdc_skema.interfaz.componentes.barra_actualizacion import DialogoActualizarAplicacion
+        from fdc_skema.nucleo.servicio_actualizaciones import InfoActualizacionDisponible
+
+        _asegurar(
+            widget.barra_actualizacion.isHidden() and ventana.barra_actualizacion.isHidden(),
+            "Las barras de actualización deben iniciar ocultas.",
+        )
+        alto_widget_previo = widget.height()
+        info_act_ui = InfoActualizacionDisponible(
+            version_actual="0.2.0",
+            version_nueva="0.2.1",
+            etiqueta="v0.2.1",
+            titulo="FDC-SKEMA v0.2.1",
+            notas="Mejoras de estabilidad y correcciones.",
+            fecha_publicacion="2026-12-30",
+            url_pagina="https://github.com/fdcprogramer/FDC-SKEMA/releases/tag/v0.2.1",
+            url_deb="https://github.com/fdcprogramer/FDC-SKEMA/releases/download/v0.2.1/fdc-skema_0.2.1_amd64.deb",
+            url_appimage="https://github.com/fdcprogramer/FDC-SKEMA/releases/download/v0.2.1/FDC-SKEMA-0.2.1-x86_64.AppImage",
+        )
+        ajustes.version_actualizacion_descartada = ""
+        # Regla estricta: con Internet desactivado jamás aparece barra en widget ni en panel
+        ajustes.permiso_internet = False
+        widget.establecer_estado_actualizacion(info_act_ui)
+        ventana.establecer_estado_actualizacion(info_act_ui)
+        _procesar_eventos(app)
+        _asegurar(
+            widget.barra_actualizacion.isHidden() and ventana.barra_actualizacion.isHidden(),
+            "Con permiso_internet=False no debe aparecer ninguna barra de actualización.",
+        )
+
+        # Solo con Internet activo y nueva versión confirmada aparece la barra en widget y panel
+        ajustes.permiso_internet = True
+        widget.establecer_estado_actualizacion(info_act_ui)
+        ventana.establecer_estado_actualizacion(info_act_ui)
+        _procesar_eventos(app)
+        _asegurar(
+            not widget.barra_actualizacion.isHidden()
+            and not ventana.barra_actualizacion.isHidden()
+            and "Actualización disponible · v0.2.1" in widget.barra_actualizacion.etiqueta_aviso.text()
+            and widget.barra_actualizacion.boton_actualizar.text() == "Actualizar"
+            and widget.barra_actualizacion.boton_descartar.text() == "Descartar"
+            and widget.height() == alto_widget_previo,
+            "La barra de actualización en widget/panel no mostró estado, botones o alteró el alto del widget.",
+        )
+
+        # Traducción en caliente a inglés de la barra de actualización
+        gestor_idioma.establecer_idioma("en")
+        gestor_idioma.aplicar_a_widget(widget.barra_actualizacion)
+        _procesar_eventos(app)
+        _asegurar(
+            "Update available · v0.2.1" in widget.barra_actualizacion.etiqueta_aviso.text()
+            and widget.barra_actualizacion.boton_actualizar.text() == "Update"
+            and widget.barra_actualizacion.boton_descartar.text() == "Dismiss",
+            f"Traducción EN de barra de actualización inesperada: {widget.barra_actualizacion.etiqueta_aviso.text()}",
+        )
+        gestor_idioma.establecer_idioma("es")
+
+        # Diálogo de actualización con espía de URL y acción Descartar
+        urls_abiertas_spy: list[str] = []
+        dlg_act = DialogoActualizarAplicacion(
+            info_act_ui,
+            gestor_temas=gestor_temas,
+            formato_instalacion="deb",
+            abridor_url=lambda u: (urls_abiertas_spy.append(u), True)[1],
+            parent=ventana,
+        )
+        dlg_act.boton_descargar.click()
+        _asegurar(
+            urls_abiertas_spy == [info_act_ui.url_deb],
+            f"DialogoActualizarAplicacion no abrió la URL .deb esperada: {urls_abiertas_spy}",
+        )
+
+        # Descartar versión oculta ambas barras y persiste; versión más nueva vuelve a mostrarse
+        ajustes.version_actualizacion_descartada = "0.2.1"
+        widget.establecer_estado_actualizacion(info_act_ui)
+        ventana.establecer_estado_actualizacion(info_act_ui)
+        _asegurar(
+            widget.barra_actualizacion.isHidden() and ventana.barra_actualizacion.isHidden(),
+            "Al descartar v0.2.1 deben ocultarse las barras en widget y panel.",
+        )
+        info_act_ui_2 = InfoActualizacionDisponible(
+            version_actual="0.2.0",
+            version_nueva="0.2.2",
+            etiqueta="v0.2.2",
+            titulo="FDC-SKEMA v0.2.2",
+            notas="Nueva versión posterior.",
+            fecha_publicacion="2027-01-05",
+            url_pagina="https://github.com/fdcprogramer/FDC-SKEMA/releases/tag/v0.2.2",
+        )
+        widget.establecer_estado_actualizacion(info_act_ui_2)
+        ventana.establecer_estado_actualizacion(info_act_ui_2)
+        _asegurar(
+            not widget.barra_actualizacion.isHidden() and not ventana.barra_actualizacion.isHidden(),
+            "Una versión posterior (v0.2.2) debe volver a mostrarse aunque v0.2.1 haya sido descartada.",
+        )
+
+        # Al desactivar Internet nuevamente, las barras desaparecen de inmediato
+        ajustes.permiso_internet = False
+        widget.establecer_estado_actualizacion(info_act_ui_2)
+        ventana.establecer_estado_actualizacion(info_act_ui_2)
+        _asegurar(
+            widget.barra_actualizacion.isHidden() and ventana.barra_actualizacion.isHidden(),
+            "Al desactivar Internet deben ocultarse inmediatamente las barras de actualización.",
+        )
+        _asegurar(
+            not hasattr(dialogo_cfg, "boton_comprobar_actualizaciones"),
+            "DialogoConfiguracion no debe agregar controles permanentes de actualización.",
+        )
+
+        # Panel de plantillas en Configuración + Botones de impresión + Candados estrictos Avanzado / Web SEO
+        from fdc_skema.nucleo.compuerta_red import obtener_compuerta_red
+        from fdc_skema.nucleo.servicio_web_seo import AVISO_CANDADO_INTERNET, AVISO_CANDADO_MODELO_IA
+
+        dialogo_cfg.panel_plantillas_negocio.cargar_datos()
+        dialogo_cfg.panel_plantillas_personal.cargar_datos()
+        _asegurar(
+            dialogo_cfg.panel_plantillas_negocio.lbl_miniatura.pixmap() is not None
+            and not dialogo_cfg.panel_plantillas_negocio.lbl_miniatura.pixmap().isNull(),
+            "PanelConfiguracionPlantillasAmbito no renderizó la miniatura en vivo.",
+        )
+        _asegurar(
+            hasattr(ventana.vista_reportes.panel_emitir_documento, "btn_imprimir")
+            and hasattr(ventana.vista_reportes.panel_emitir_documento, "btn_previa_impresion")
+            and hasattr(ventana.vista_reportes, "boton_imprimir_rep")
+            and hasattr(ventana.vista_estados_cuenta, "boton_imprimir_estado_cuenta"),
+            "Faltan botones de Vista Previa / Impresión en Documentos, Reportes o Estados de Cuenta.",
+        )
+
+        # Candado 1: con Internet apagado, Avanzado bloquea activación y muestra aviso exacto
+        dialogo_cfg.chk_internet.setChecked(False)
+        dialogo_cfg._actualizar_candados_avanzado()
+        _asegurar(
+            not dialogo_cfg.chk_web_seo_habilitado.isEnabled()
+            and not dialogo_cfg.lbl_banner_candado_internet.isHidden()
+            and dialogo_cfg.lbl_banner_candado_internet.text() == AVISO_CANDADO_INTERNET,
+            "Candado 1 en Configuración -> Avanzado no bloqueó o no mostró el aviso exacto.",
+        )
+
+        # VistaSitioWebSeo con Internet apagado -> bloquea sincronización e IA con AVISO_CANDADO_INTERNET
+        ajustes.permiso_internet = False
+        obtener_compuerta_red().configurar(False, True)
+        ventana.vista_web_seo.evaluar_candados()
+        _asegurar(
+            not ventana.vista_web_seo.marco_candado_internet.isHidden()
+            and ventana.vista_web_seo.lbl_candado_internet.text() == AVISO_CANDADO_INTERNET
+            and not ventana.vista_web_seo.btn_sincronizar_seo.isEnabled()
+            and not ventana.vista_web_seo.btn_ejecutar_analisis_seo.isEnabled(),
+            "Candado 1 en VistaSitioWebSeo no bloqueó correctamente con Internet desactivado.",
+        )
+
+        # Candado 2: con Internet activo pero sin modelo IA configurado -> métricas habilitadas, IA SEO bloqueada
+        ajustes.permiso_internet = True
+        ajustes.url_motor_ia = ""
+        ajustes.modelo_ia = ""
+        obtener_compuerta_red().configurar(True, True)
+        dialogo_cfg.chk_internet.setChecked(True)
+        dialogo_cfg._actualizar_candados_avanzado()
+        _asegurar(
+            dialogo_cfg.chk_web_seo_habilitado.isEnabled(),
+            "Al activar Internet en Integración debe habilitarse el interruptor en Avanzado.",
+        )
+        ventana.vista_web_seo.evaluar_candados()
+        _asegurar(
+            ventana.vista_web_seo.marco_candado_internet.isHidden()
+            and ventana.vista_web_seo.btn_sincronizar_seo.isEnabled()
+            and not ventana.vista_web_seo.btn_ejecutar_analisis_seo.isEnabled()
+            and ventana.vista_web_seo.lbl_candado_ia.text() == AVISO_CANDADO_MODELO_IA,
+            "Candado 2 en VistaSitioWebSeo no bloqueó el análisis IA sin modelo configurado.",
+        )
+
+        # Al configurar modelo local (Ollama/Basalt), se desbloquea el análisis SEO IA
+        ajustes.url_motor_ia = "http://127.0.0.1:11434/api/chat"
+        ajustes.modelo_ia = "llama3.2"
+        ventana.vista_web_seo.evaluar_candados()
+        _asegurar(
+            ventana.vista_web_seo.btn_ejecutar_analisis_seo.isEnabled()
+            and ventana.vista_web_seo.lbl_candado_ia.isHidden(),
+            "Con Internet y modelo IA local configurados debe habilitarse el análisis SEO IA.",
+        )
+        ajustes.permiso_internet = False
+        obtener_compuerta_red().configurar(False, True)
+
+        # Salto bidireccional sin ratón entre el cuerpo de la app y la calculadora contable (Ctrl+Alt+C)
+        from PySide6.QtWidgets import QLineEdit
+
+        _asegurar(
+            dialogo_cfg.ed_atajo_calculadora.keySequence().toString() == "Ctrl+Alt+C",
+            "DialogoConfiguracion debe exponer el atajo predeterminado Ctrl+Alt+C para la calculadora.",
+        )
+        ventana.show()
+        ventana.activar_pestana_por_indice(1)
+        _procesar_eventos(app)
+        campo_cuerpo = next(
+            (
+                w
+                for w in ventana.vista_movimientos.findChildren(QLineEdit)
+                if w.isVisible() and w.isEnabled() and w.objectName() != "qt_spinbox_lineedit"
+            ),
+            ventana.barra_pestanas,
+        )
+        campo_cuerpo.setFocus()
+        _procesar_eventos(app)
+        foco_esperado_cuerpo = ventana._widget_foco_actual()
+        ventana.lienzo.mostrar_vista_previa_documento(True)
+        _procesar_eventos(app)
+        salto_a_calc = ventana._atajo_calculadora.trigger()
+        _procesar_eventos(app)
+        _asegurar(
+            salto_a_calc is None
+            and not ventana.lienzo.vista_previa_documento_activa()
+            and ventana.foco_en_calculadora()
+            and ventana._widget_foco_actual()
+            is ventana.lienzo.calculadora.pantalla_expresion,
+            "Ctrl+Alt+C debe descubrir la calculadora y enfocar su campo de expresión.",
+        )
+        ventana.lienzo.calculadora.pantalla_expresion.setText("250*4")
+        ventana.lienzo.calculadora.evaluar()
+        _procesar_eventos(app)
+        ventana._atajo_calculadora.trigger()
+        _procesar_eventos(app)
+        _asegurar(
+            not ventana.foco_en_calculadora()
+            and ventana._widget_foco_actual() is foco_esperado_cuerpo,
+            "Pulsar Ctrl+Alt+C nuevamente desde la calculadora debe devolver el foco al mismo campo del cuerpo.",
+        )
+
+        print("OK [15/15]: v0.2.0 UI offscreen (5x5 plantillas, impresión, Kanban+Archivo, Voz HUD, Actualizaciones y Web/SEO).")
+        print("EXITO TOTAL: 15/15 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

@@ -921,6 +921,7 @@ class ServicioFinanzas:
         direccion: str = "",
         notas: str = "",
         ambito: str = "negocio",
+        telegram: str = "",
     ) -> int:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -934,8 +935,8 @@ class ServicioFinanzas:
             cursor = conexion.execute(
                 """
                 INSERT INTO contactos
-                (nombre, tipo_relacion, ambito, identificacion, telefono, correo, direccion, notas)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                (nombre, tipo_relacion, ambito, identificacion, telefono, correo, telegram, direccion, notas)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     nombre_limpio,
@@ -944,6 +945,7 @@ class ServicioFinanzas:
                     identificacion.strip(),
                     telefono.strip(),
                     correo.strip(),
+                    telegram.strip(),
                     direccion.strip(),
                     notas.strip(),
                 ),
@@ -961,6 +963,7 @@ class ServicioFinanzas:
         direccion: str = "",
         notas: str = "",
         ambito: str | None = None,
+        telegram: str = "",
     ) -> None:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -976,7 +979,7 @@ class ServicioFinanzas:
                     """
                     UPDATE contactos SET
                         nombre = ?, tipo_relacion = ?, identificacion = ?, telefono = ?,
-                        correo = ?, direccion = ?, notas = ?
+                        correo = ?, telegram = ?, direccion = ?, notas = ?
                     WHERE id = ?;
                     """,
                     (
@@ -985,6 +988,7 @@ class ServicioFinanzas:
                         identificacion.strip(),
                         telefono.strip(),
                         correo.strip(),
+                        telegram.strip(),
                         direccion.strip(),
                         notas.strip(),
                         id_contacto,
@@ -995,7 +999,7 @@ class ServicioFinanzas:
                     """
                     UPDATE contactos SET
                         nombre = ?, tipo_relacion = ?, ambito = ?, identificacion = ?,
-                        telefono = ?, correo = ?, direccion = ?, notas = ?
+                        telefono = ?, correo = ?, telegram = ?, direccion = ?, notas = ?
                     WHERE id = ?;
                     """,
                     (
@@ -1005,6 +1009,7 @@ class ServicioFinanzas:
                         identificacion.strip(),
                         telefono.strip(),
                         correo.strip(),
+                        telegram.strip(),
                         direccion.strip(),
                         notas.strip(),
                         id_contacto,
@@ -1525,6 +1530,12 @@ class ServicioFinanzas:
                 delta = -delta if fila["tipo"] == "ingreso" else abs(delta)
                 self._ajustar_existencia(conexion, int(fila["id_articulo_inventario"]), delta)
 
+            from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+
+            ServicioDocumentos.sincronizar_documento_por_movimiento_pagado(
+                conexion, id_movimiento
+            )
+
     def liquidar_movimiento_pendiente(self, id_movimiento: int, fecha_pago: str) -> None:
         fecha_limpia = self._validar_fecha(fecha_pago)
         with self.gestor_bd.conectar() as conexion:
@@ -1547,6 +1558,12 @@ class ServicioFinanzas:
                 delta = convertir_a_decimal(fila["cantidad"])
                 delta = -delta if fila["tipo"] == "ingreso" else abs(delta)
                 self._ajustar_existencia(conexion, int(fila["id_articulo_inventario"]), delta)
+
+            from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+
+            ServicioDocumentos.sincronizar_documento_por_movimiento_pagado(
+                conexion, id_movimiento
+            )
 
     def registrar_abono_pendiente(
         self,
@@ -1591,6 +1608,11 @@ class ServicioFinanzas:
                     self._ajustar_existencia(
                         conexion, int(fila["id_articulo_inventario"]), delta
                     )
+                from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+
+                ServicioDocumentos.sincronizar_documento_por_movimiento_pagado(
+                    conexion, id_movimiento
+                )
             else:
                 conexion.execute(
                     """

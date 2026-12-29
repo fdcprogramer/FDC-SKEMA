@@ -32,6 +32,10 @@ def obtener_directorio_perfiles() -> Path:
     return _asegurar_directorio_privado(obtener_directorio_datos() / "perfiles")
 
 
+def obtener_directorio_documentos() -> Path:
+    return _asegurar_directorio_privado(obtener_directorio_datos() / "documentos")
+
+
 def obtener_directorio_configuracion() -> Path:
     base = _leer_ruta_xdg("XDG_CONFIG_HOME", Path.home() / ".config")
     return _asegurar_directorio_privado(base / CARPETA_APLICACION)
@@ -85,6 +89,7 @@ __all__ = [
     "IDENTIFICADOR_DESKTOP",
     "obtener_directorio_datos",
     "obtener_directorio_perfiles",
+    "obtener_directorio_documentos",
     "obtener_directorio_configuracion",
     "obtener_directorio_aplicaciones_local",
     "obtener_directorio_autostart",

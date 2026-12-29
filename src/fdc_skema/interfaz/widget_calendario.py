@@ -56,6 +56,7 @@ from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
     BarraAccionesHoverAgenda,
     DialogoPosponerActividad,
 )
+from fdc_skema.interfaz.componentes.barra_actualizacion import BarraAvisoActualizacion
 from fdc_skema.interfaz.temas import (
     GestorTemas,
     PaletaAplicacion,
@@ -65,6 +66,7 @@ from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import ErrorBovedaBloqueada, formatear_monto_contable
 from fdc_skema.nucleo.rutas_sistema import obtener_ruta_socket_ipc
+from fdc_skema.nucleo.servicio_actualizaciones import InfoActualizacionDisponible
 from fdc_skema.nucleo.servicio_agenda import (
     CompromisoFinancieroDia,
     EventoAgenda,
@@ -364,6 +366,8 @@ class WidgetCalendarioEscritorio(QWidget):
     solicitar_fondo = Signal()
     dia_cambiado = Signal(str)
     agenda_modificada = Signal()
+    actualizar_app_solicitado = Signal()
+    descartar_actualizacion_solicitado = Signal()
 
     def __init__(
         self,
@@ -520,6 +524,17 @@ class WidgetCalendarioEscritorio(QWidget):
         self.pila_vistas.addWidget(self._construir_vista_meses())
         self.pila_vistas.addWidget(self._construir_vista_anos())
         diseno_izq.addWidget(self.pila_vistas, 1)
+
+        self.barra_actualizacion = BarraAvisoActualizacion(
+            modo_compacto=True, parent=self.panel_calendario
+        )
+        self.barra_actualizacion.actualizar_solicitado.connect(
+            self.actualizar_app_solicitado.emit
+        )
+        self.barra_actualizacion.descartar_solicitado.connect(
+            self.descartar_actualizacion_solicitado.emit
+        )
+        diseno_izq.addWidget(self.barra_actualizacion)
 
         pie_calendario = QHBoxLayout()
         pie_calendario.setSpacing(6)
@@ -2059,6 +2074,17 @@ class WidgetCalendarioEscritorio(QWidget):
         if self.panel_itinerario.isVisible():
             self.alternar_itinerario()
         self.mostrar_en_posicion_fija()
+
+    def establecer_estado_actualizacion(
+        self, info: InfoActualizacionDisponible | None
+    ) -> None:
+        """Muestra la barra de actualización si y solo si Internet está activo y hay nueva versión."""
+        if not self.gestor_ajustes.permiso_internet:
+            self.barra_actualizacion.establecer_actualizacion(None)
+            return
+        self.barra_actualizacion.establecer_actualizacion(
+            info, self.gestor_ajustes.version_actualizacion_descartada
+        )
 
     # ------------------------------------------------------------------
     # Capas de escritorio: pegado al fondo vs primer plano (Ctrl+Alt+S/F)
