@@ -38,6 +38,8 @@ INTERFAZ_KGLOBALACCEL = "org.kde.KGlobalAccel"
 INTERFAZ_KGLOBAL_COMP = "org.kde.kglobalaccel.Component"
 COMPONENTE_KDE = "fdc_skema"
 RUTA_COMPONENTE_KDE = f"/component/{COMPONENTE_KDE}"
+# SetPresent (2) | NoAutoloading (4) = 6: registra y activa grabKeys() en KWin/KGlobalAccel
+BANDERAS_ATAJO_ACTIVO_KDE = "uint32 6"
 
 
 class GestorAtajos(QObject):
@@ -169,7 +171,7 @@ class GestorAtajos(QObject):
                     f"{INTERFAZ_KGLOBALACCEL}.setShortcut",
                     arg_accion,
                     arg_tecla,
-                    "uint32 4",
+                    BANDERAS_ATAJO_ACTIVO_KDE,
                 ],
                 check=False,
                 capture_output=True,
@@ -441,6 +443,7 @@ def _extraer_ruta_objeto(valor: Any) -> str:
 
 
 __all__ = [
+    "BANDERAS_ATAJO_ACTIVO_KDE",
     "COMANDO_ABRIR_NEGOCIO",
     "COMANDO_ABRIR_PERSONAL",
     "COMANDO_ALTERNAR_AGENDA",

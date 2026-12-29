@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.2.1" date="2026-12-29">
+      <description>
+        <p>Corrección inmediata de atajos globales en KDE Plasma 6 / Wayland (KGlobalAccel): restaura la bandera SetPresent | NoAutoloading (uint32 6) al registrar /component/fdc_skema para mantener activos Ctrl+Alt+S (traer encima), Ctrl+Alt+A, Ctrl+Alt+F, Ctrl+Alt+1/2 y Ctrl+Alt+M desde cualquier aplicación abierta, y refuerza la elevación del Espacio de Trabajo sobre ventanas activas en KWin 6 Wayland (keepAbove + raiseWindow).</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-29">
       <description>
         <p>Gran lanzamiento v0.2.0: sistema completo de documentos (Cotizaciones, Facturas, Notas de Entrega, Recibos y Reportes Financieros) con 5 plantillas por tipo y carga cifrada de membretes/HTML seguros, impresión física directa (QtPrintSupport/CUPS), mensajería web no invasiva (WhatsApp, Telegram, Email), Tablero Kanban compacto + Archivo Histórico, asistencia por voz y alertas habladas en RAM, panel Avanzado de Sitio Web y SEO (GA4, Search Console y PageSpeed con JWT RS256 bajo candados de Internet e IA), verificador no invasivo de actualizaciones y salto bidireccional sin ratón Panel ↔ Calculadora (Ctrl+Alt+C).</p>

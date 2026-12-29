@@ -50,7 +50,7 @@ class ControladorAplicacion:
         aplicar_tasas_fn: Callable[[dict[str, Decimal], GestorAjustes, GestorBaseDatos], int],
         asegurar_desktop_fn: Callable[[str, str, str], object],
         sincronizar_autostart_fn: Callable[[bool], object],
-        version_aplicacion: str = "0.2.0",
+        version_aplicacion: str = "0.2.1",
     ) -> None:
         self.aplicacion = aplicacion
         self.gestor_ajustes = gestor_ajustes
@@ -64,7 +64,7 @@ class ControladorAplicacion:
         self._aplicar_tasas_fn = aplicar_tasas_fn
         self._asegurar_desktop_fn = asegurar_desktop_fn
         self._sincronizar_autostart_fn = sincronizar_autostart_fn
-        self.version_aplicacion = str(version_aplicacion or "0.2.0").strip()
+        self.version_aplicacion = str(version_aplicacion or "0.2.1").strip()
 
         self.widget = WidgetCalendarioEscritorio(
             gestor_bd, gestor_ajustes, gestor_temas=gestor_temas

@@ -2311,6 +2311,13 @@ def main() -> None:
 
         # Salto bidireccional sin ratón entre el cuerpo de la app y la calculadora contable (Ctrl+Alt+C)
         from PySide6.QtWidgets import QLineEdit
+        from fdc_skema.nucleo.gestor_atajos import BANDERAS_ATAJO_ACTIVO_KDE
+
+        _asegurar(
+            BANDERAS_ATAJO_ACTIVO_KDE == "uint32 6"
+            and (int(BANDERAS_ATAJO_ACTIVO_KDE.split()[1]) & 2) == 2,
+            "KGlobalAccel debe usar uint32 6 (SetPresent | NoAutoloading) para activar Ctrl+Alt+S.",
+        )
 
         _asegurar(
             dialogo_cfg.ed_atajo_calculadora.keySequence().toString() == "Ctrl+Alt+C",

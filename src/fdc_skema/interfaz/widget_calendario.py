@@ -2157,8 +2157,12 @@ class WidgetCalendarioEscritorio(QWidget):
         if (w.pid === pidObjetivo && (titulo.indexOf("Espacio de trabajo") !== -1 || titulo.indexOf("Workspace") !== -1)) {{
             w.minimized = false;
             w.keepBelow = false;
-            w.keepAbove = false;
+            w.keepAbove = true;
+            if (workspace.raiseWindow) {{
+                workspace.raiseWindow(w);
+            }}
             workspace.activeWindow = w;
+            w.keepAbove = false;
             break;
         }}
     }}

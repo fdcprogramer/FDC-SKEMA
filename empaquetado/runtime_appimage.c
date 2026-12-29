@@ -22,7 +22,7 @@
 
 #define OFFSET_SQUASHFS 65536
 #ifndef VERSION_RUNTIME
-#define VERSION_RUNTIME "0.2.0"
+#define VERSION_RUNTIME "0.2.1"
 #endif
 
 static int existe_en_path(const char *programa) {

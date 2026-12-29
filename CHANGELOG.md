@@ -1,5 +1,22 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.2.1] — 2026-12-29
+
+Corrección inmediata de los **atajos globales en KDE Plasma 6 / Wayland (`KGlobalAccel`)** para que **`Ctrl+Alt+S`** (traer la aplicación encima de cualquier ventana abierta) y el resto de atajos globales respondan siempre desde cualquier navegador o aplicación en primer plano.
+
+### Correcciones
+- **Restauración de `SetPresent | NoAutoloading` (`uint32 6`) en `GestorAtajos`:** al añadir el atajo de voz en `v0.2.0`, la bandera de `org.kde.KGlobalAccel.setShortcut` había quedado en `uint32 4` (solo `NoAutoloading` sin `SetPresent`), dejando `/component/fdc_skema` inactivo (`Component.isActive == false`). Se restauró la constante explícita `BANDERAS_ATAJO_ACTIVO_KDE = "uint32 6"` junto con una prueba automatizada de regresión en la suite UI offscreen.
+- **Elevación reforzada del Espacio de Trabajo en KWin 6 Wayland (`activar_espacio_en_kwin_wayland`):** al pulsar `Ctrl+Alt+S` con el Espacio de Trabajo abierto detrás de otra aplicación, KWin aplica un pulso `keepAbove` + `workspace.raiseWindow(w)` + `workspace.activeWindow = w` para superar la prevención de robo de foco y traer la ventana inmediatamente al frente.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.2.1_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.2.1-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.2.1-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.2.1-py3-none-any.whl` y `fdc_skema-0.2.1.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.2.0] — 2026-12-29
 
 Gran actualización de productividad operativa para **Linux (`x86_64`)** con **sistema completo de documentos personalizables (5 formatos × 5 plantillas + membretes/HTML cifrados)**, **impresión física directa (`QtPrintSupport` + CUPS)**, **mensajería web no invasiva (`WhatsApp Web`, `Telegram Web` y `Correo`)**, **Tablero Kanban compacto + Archivo Histórico**, **asistencia por voz y alertas habladas en RAM**, **panel `Avanzado` de Sitio Web y SEO (GA4, Search Console y PageSpeed)**, **verificador no invasivo de actualizaciones** y **salto rápido sin ratón Panel ↔ Calculadora (`Ctrl+Alt+C`)**, con migración SQLite aditiva sin pérdida de datos y auditoría integral `fdc-audit` (`8/8` pilares, `0` vulnerabilidades).
