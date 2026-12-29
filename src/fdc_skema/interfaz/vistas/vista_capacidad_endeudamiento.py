@@ -7,14 +7,11 @@ from decimal import Decimal
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QFormLayout,
     QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidgetItem,
@@ -29,7 +26,6 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     formatear_dinero_mapa,
     obtener_decimales_monto_ui,
 )
-from fdc_skema.nucleo.base_datos import convertir_a_decimal
 
 CERO = Decimal("0.00")
 

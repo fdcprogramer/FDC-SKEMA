@@ -175,7 +175,20 @@ class GestorAjustes:
             with os.fdopen(descriptor, "w", encoding="utf-8") as archivo:
                 json.dump(self._datos, archivo, ensure_ascii=False, indent=2)
                 archivo.write("\n")
+                archivo.flush()
+                os.fsync(archivo.fileno())
             os.replace(ruta_temporal, self.ruta_ajustes)
+            try:
+                descriptor_dir = os.open(str(self.ruta_ajustes.parent), os.O_RDONLY)
+            except OSError:
+                descriptor_dir = -1
+            if descriptor_dir >= 0:
+                try:
+                    os.fsync(descriptor_dir)
+                except OSError:
+                    pass
+                finally:
+                    os.close(descriptor_dir)
         finally:
             if os.path.exists(ruta_temporal):
                 try:

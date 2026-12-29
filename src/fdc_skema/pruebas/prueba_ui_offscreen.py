@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.server
+import json
 import os
 import shutil
+import threading
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -274,6 +277,40 @@ def main() -> None:
             not gestor_bd.boveda_desbloqueada,
             "Cancelar en el paso 2FA dejó la bóveda desbloqueada.",
         )
+
+        # Prove-It F-003: backoff progresivo desde el 3er intento y re-bloqueo al 5to fallo 2FA
+        dialogo_limite = DialogoDesbloqueo(gestor_bd, modo_creacion=False)
+        dialogo_limite.campo_contrasena.setText("ClaveMaestra#2026")
+        dialogo_limite._procesar_envio()
+        _asegurar(
+            dialogo_limite._pendiente_2fa and gestor_bd.boveda_desbloqueada,
+            "No entró en fase 2FA para la prueba de límite de intentos.",
+        )
+        for intento in range(1, 6):
+            dialogo_limite.campo_totp.setText("000000")
+            dialogo_limite._procesar_envio()
+            if intento < 3:
+                _asegurar(
+                    not dialogo_limite.esta_en_espera_seguridad(),
+                    f"No debería aplicar retardo en el intento {intento}.",
+                )
+            elif intento < 5:
+                _asegurar(
+                    dialogo_limite.esta_en_espera_seguridad()
+                    and not dialogo_limite.boton_confirmar.isEnabled(),
+                    f"No activó espera de seguridad en el intento {intento}.",
+                )
+                dialogo_limite._temporizador_retardo.stop()
+                dialogo_limite._restaurar_tras_retardo()
+            else:
+                _asegurar(
+                    not gestor_bd.boveda_desbloqueada
+                    and not dialogo_limite._pendiente_2fa
+                    and dialogo_limite.esta_en_espera_seguridad(),
+                    "Al 5to fallo 2FA no se re-bloqueó la bóveda ni se aplicó retardo.",
+                )
+        dialogo_limite._temporizador_retardo.stop()
+        dialogo_limite._restaurar_tras_retardo()
 
         # Desbloqueo completo con TOTP válido
         dialogo_acceso_ok = DialogoDesbloqueo(gestor_bd, modo_creacion=False)
@@ -1755,8 +1792,166 @@ def main() -> None:
             nx_izq == 8 and nx_izq + w_izq <= 1913,
             f"Reencuadre borde izquierdo falló: {(nx_izq, w_izq)}",
         )
-        print("OK [13/13]: Reencuadre en bordes y bloqueo de propagación de clic en celdas validados.")
-        print("EXITO TOTAL: 13/13 bloques de la prueba UI offscreen aprobados.")
+        print("OK [13/14]: Reencuadre en bordes y bloqueo de propagación de clic en celdas validados.")
+
+        # ------------------------------------------------------------------
+        # Bloque 14: Posición fija del widget en su esquina al desplegar y replegar (Esc)
+        # ------------------------------------------------------------------
+        widget.replegar()
+        _procesar_eventos(app)
+        area_esq = widget._area_pantalla_activa()
+        x_esquina = max(area_esq.left() + 4, area_esq.right() - widget.width() - 12)
+        y_esquina = area_esq.top() + 18
+        widget.move(x_esquina, y_esquina)
+        _procesar_eventos(app)
+        _asegurar(
+            widget.x() == x_esquina and widget.y() == y_esquina,
+            f"No se pudo colocar inicialmente el widget en la esquina: {(widget.x(), widget.y())}",
+        )
+        _asegurar(
+            ajustes.pos_x_widget == x_esquina and ajustes.pos_y_widget == y_esquina,
+            f"ajustes.json no guardó la esquina del widget: {(ajustes.pos_x_widget, ajustes.pos_y_widget)}",
+        )
+
+        # Simular 3 ciclos completos: desplegar Personal/Negocio -> gestor intenta centrar -> Esc
+        for ambito_ciclo in ("personal", "negocio", "personal"):
+            widget.ocultar_conservando_posicion()
+            ventana.abrir_en_ambito(ambito_ciclo)
+            _procesar_eventos(app)
+            # Simular que el compositor/WM re-centra la superficie desmapeada mientras está oculta
+            widget._bloqueando_geometria = True
+            widget.move(area_esq.center().x() - widget.width() // 2, area_esq.center().y() - widget.height() // 2)
+            widget._bloqueando_geometria = False
+            ventana.hide()
+            widget.refrescar()
+            widget.establecer_modo_primer_plano(False)
+            widget.mostrar_en_posicion_fija()
+            _procesar_eventos(app)
+            _asegurar(
+                widget.isVisible() and widget.x() == x_esquina and widget.y() == y_esquina,
+                f"El widget se movió de la esquina tras replegar '{ambito_ciclo}' con Esc: esperado {(x_esquina, y_esquina)}, actual {(widget.x(), widget.y())}",
+            )
+
+        # Ciclo con itinerario lateral abierto desde esquina derecha -> abrir espacio -> Esc -> Esc
+        widget._mostrar_itinerario_lateral()
+        _procesar_eventos(app)
+        x_expandida = widget.x()
+        _asegurar(
+            ajustes.pos_x_widget == x_esquina and ajustes.pos_y_widget == y_esquina,
+            f"Expandir itinerario no debe sobrescribir la esquina compacta en ajustes.json: {(ajustes.pos_x_widget, ajustes.pos_y_widget)} vs {(x_esquina, y_esquina)}",
+        )
+        widget.ocultar_conservando_posicion()
+        ventana.abrir_en_ambito("personal")
+        _procesar_eventos(app)
+        ventana.hide()
+        widget.mostrar_en_posicion_fija()
+        _procesar_eventos(app)
+        _asegurar(
+            widget.x() == x_expandida and widget.y() == y_esquina,
+            f"Con itinerario abierto no conservó la posición expandida tras Esc: {(widget.x(), widget.y())} vs {(x_expandida, y_esquina)}",
+        )
+        widget.replegar()
+        _procesar_eventos(app)
+        _asegurar(
+            widget.panel_itinerario.isHidden() and widget.x() == x_esquina and widget.y() == y_esquina,
+            f"Segundo Esc (plegar itinerario) no devolvió el widget a la esquina original: {(widget.x(), widget.y())} vs {(x_esquina, y_esquina)}",
+        )
+
+        # Sincronización real desde KWin Wayland (D-Bus) con arrastre interactivo
+        respaldo_wayland = os.environ.get("XDG_SESSION_TYPE")
+        os.environ["XDG_SESSION_TYPE"] = "wayland"
+        try:
+            widget._al_recibir_posicion_real_kwin(2210, 1092, 1)
+            _asegurar(
+                widget._pos_escritorio_conocida == QPoint(2210, 1092)
+                and ajustes.pos_x_widget == 2210
+                and ajustes.pos_y_widget == 1092,
+                f"Sincronización KWin Wayland no persistió coordenadas reales: {(ajustes.pos_x_widget, ajustes.pos_y_widget)}",
+            )
+        finally:
+            if respaldo_wayland is None:
+                os.environ.pop("XDG_SESSION_TYPE", None)
+            else:
+                os.environ["XDG_SESSION_TYPE"] = respaldo_wayland
+
+        # Prove-It F-008: verificar exportación limpia de ControladorAplicacion y banderas CLI
+        from fdc_skema import ControladorAplicacion, _procesar_banderas_cli
+
+        _asegurar(
+            callable(ControladorAplicacion) and _procesar_banderas_cli(["--version"]) is True,
+            "ControladorAplicacion o _procesar_banderas_cli no respondieron correctamente.",
+        )
+
+        # Prove-It F-005: sincronización de tasas en segundo plano (QThreadPool) sin bloquear UI
+        from PySide6.QtCore import QThreadPool
+        from fdc_skema import _TareaSincronizacionTasas, aplicar_tasas_sincronizadas_en_memoria
+        from fdc_skema.nucleo.compuerta_red import CompuertaRed
+
+        class _ManejadorLentoTasas(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                time.sleep(0.12)
+                cuerpo = json.dumps(
+                    {"date": "2026-12-28", "usd": {"ves": 55.0, "eur": 0.91, "usdt": 1.0}}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+        servidor_tasas = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ManejadorLentoTasas)
+        puerto_tasas = servidor_tasas.server_address[1]
+        hilo_tasas = threading.Thread(target=servidor_tasas.serve_forever, daemon=True)
+        hilo_tasas.start()
+        try:
+            compuerta_async = CompuertaRed()
+            compuerta_async.configurar(True, True)
+            resultados_async: list[object] = []
+            tarea_async = _TareaSincronizacionTasas(
+                compuerta=compuerta_async,
+                id_portal="global_cripto",
+                url_fiat="",
+                id_portal_cripto="ninguno",
+                url_cripto="",
+                urls_prueba={"global_cripto": f"http://127.0.0.1:{puerto_tasas}/usd.json"},
+            )
+            tarea_async.senales.finalizado.connect(resultados_async.append)
+            inicio_despacho = time.monotonic()
+            QThreadPool.globalInstance().start(tarea_async)
+            duracion_despacho = time.monotonic() - inicio_despacho
+            _asegurar(
+                duracion_despacho < 0.08,
+                f"El despacho de sincronización bloqueó el hilo Qt ({duracion_despacho:.3f} s).",
+            )
+            limite_espera = time.monotonic() + 3.0
+            while not resultados_async and time.monotonic() < limite_espera:
+                _procesar_eventos(app, 1)
+                time.sleep(0.02)
+            _asegurar(
+                bool(resultados_async) and isinstance(resultados_async[0], dict) and "VES" in resultados_async[0],
+                f"La señal asíncrona de tasas no entregó el resultado esperado: {resultados_async}",
+            )
+            aplicadas = aplicar_tasas_sincronizadas_en_memoria(
+                resultados_async[0],
+                ajustes,
+                gestor_bd,
+            )
+            _asegurar(
+                aplicadas >= 0
+                and ajustes.cache_tasas_mundiales.get("VES") == "55.00"
+                and ajustes.cache_tasas_mundiales.get("EUR") == "0.91",
+                f"aplicar_tasas_sincronizadas_en_memoria no actualizó cache/tasas: {ajustes.cache_tasas_mundiales}",
+            )
+        finally:
+            servidor_tasas.shutdown()
+            servidor_tasas.server_close()
+            hilo_tasas.join(timeout=2)
+
+        print("OK [14/14]: Fijación permanente de esquina del widget tras desplegar y replegar (Esc) validada.")
+        print("EXITO TOTAL: 14/14 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

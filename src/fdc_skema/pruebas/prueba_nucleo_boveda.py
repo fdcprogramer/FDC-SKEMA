@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import tempfile
 import threading
+import unittest.mock
 import urllib.parse
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -113,6 +114,29 @@ def _iniciar_servidor_local_pruebas(
                 return
             if ruta == "/portal-paralelo-ve":
                 self._responder_json({"fuente": "paralelo", "promedio": 65.00})
+                return
+            if ruta == "/gigante":
+                cuerpo = b"A" * 4096
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+                return
+            if ruta == "/redir-file":
+                self.send_response(302)
+                self.send_header("Location", "file:///etc/passwd")
+                self.end_headers()
+                return
+            if ruta == "/redir-linklocal":
+                self.send_response(302)
+                self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                self.end_headers()
+                return
+            if ruta == "/redir-bucle":
+                self.send_response(302)
+                self.send_header("Location", "/redir-bucle")
+                self.end_headers()
                 return
             if ruta == f"/PublicHolidays/{anio_festivo}/VE":
                 self._responder_json(
@@ -692,13 +716,71 @@ def _bloque_archivos_y_reportes(base_tmp: Path, gb: GestorBaseDatos, sarch: Serv
     imp2 = sarch.importar_movimientos_csv(ruta_csv_coma, ids["id_neg_usd"])
     _asegurar(imp1["insertados"] == 1 and imp2["insertados"] == 0 and imp2["omitidos"] == 1, "CSV (,) no deduplicó.")
 
+    # Prove-It F-002: neutralización CSV Formula Injection + round-trip exacto
+    id_mov_formula = sarch.servicio_finanzas.agregar_movimiento(
+        fecha=hoy.isoformat(),
+        tipo="gasto",
+        id_cuenta_origen=ids["id_neg_usd"],
+        monto="1.25",
+        ambito="negocio",
+        estado_pago="pagado",
+        codigo_moneda="USD",
+        descripcion="=CMD|' /C calc'!A0",
+        referencia="@SUM(1+1)",
+    )
+    try:
+        ruta_csv_seg = base_tmp / "formula_segura.csv"
+        sarch.exportar_movimientos_a_csv(ruta_csv_seg, {"ambito": "negocio"})
+        crudo_csv = ruta_csv_seg.read_text(encoding="utf-8")
+        _asegurar(
+            "'=CMD|' /C calc'!A0" in crudo_csv and "'@SUM(1+1)" in crudo_csv,
+            "exportar_movimientos_a_csv no neutralizó prefijos de fórmula CSV.",
+        )
+        ruta_est_seg = base_tmp / "estado_formula_segura.csv"
+        sarch.exportar_estado_cuenta_csv(ruta_est_seg, ids["id_neg_usd"])
+        crudo_est = ruta_est_seg.read_text(encoding="utf-8")
+        _asegurar(
+            "'=CMD|' /C calc'!A0" in crudo_est and "'@SUM(1+1)" in crudo_est,
+            "exportar_estado_cuenta_csv no neutralizó prefijos de fórmula CSV.",
+        )
+        dup_formula = sarch.importar_movimientos_desde_csv(ruta_csv_seg)
+        _asegurar(
+            dup_formula["importados"] == 0 and dup_formula["duplicados"] >= 1,
+            "El round-trip de CSV sanitizado generó duplicados en lugar de deshacer el escape.",
+        )
+    finally:
+        sarch.servicio_finanzas.eliminar_movimiento(id_mov_formula)
+
     ruta_ics = base_tmp / "agenda.ics"
     exportados = sarch.exportar_agenda_a_ics(ruta_ics)
     _asegurar(exportados == 3, "Cantidad exportada ICS incorrecta.")
     contenido_ics = ruta_ics.read_text(encoding="utf-8")
     _asegurar("X-FDC-TIPO:tarea" in contenido_ics and "VALUE=DATE:" in contenido_ics, "Faltan etiquetas ICS.")
+    # Prove-It F-007: DTSTAMP en UTC con sufijo Z (RFC 5545 §3.8.7.2)
+    _asegurar(
+        re.search(r"DTSTAMP:\d{8}T\d{6}Z", contenido_ics) is not None,
+        "DTSTAMP exportado en .ics no cumple formato UTC terminado en 'Z'.",
+    )
     dup_ics = sarch.importar_eventos_desde_ics(ruta_ics)
     _asegurar(dup_ics["importados"] == 0 and dup_ics["duplicados"] == 3, "Deduplicación UID ICS falló.")
+
+    # Prove-It F-006: obtener_saldos_cuentas en O(1) consultas SQL sin N+1
+    consultas_sql: list[str] = []
+    gb._conexion_memoria.set_trace_callback(consultas_sql.append)
+    try:
+        saldos_lote = sarch.servicio_finanzas.obtener_saldos_cuentas()
+    finally:
+        gb._conexion_memoria.set_trace_callback(None)
+    selects = [q for q in consultas_sql if q.lstrip().upper().startswith("SELECT")]
+    _asegurar(
+        len(saldos_lote) >= 3 and len(selects) <= 4,
+        f"obtener_saldos_cuentas ejecutó demasiadas consultas SELECT ({len(selects)}) para {len(saldos_lote)} cuentas.",
+    )
+    for item_saldo in saldos_lote:
+        _asegurar(
+            item_saldo["saldo_actual"] == sarch.servicio_finanzas.calcular_saldo_cuenta(int(item_saldo["id"])),
+            f"Saldo en lote difiere de calcular_saldo_cuenta para cuenta {item_saldo['id']}.",
+        )
 
     id_conn = id(gb._conexion_memoria)
     respaldo = base_tmp / "respaldo_servicio.sqlite3"
@@ -746,6 +828,40 @@ def _bloque_red_ia_e_ipc(
             raise AssertionError("Compuerta permitió esquema file://.")
         except ValueError:
             pass
+
+        # Prove-It F-001: límite de bytes y bloqueo de redirecciones inseguras / bucle
+        compuerta.maximo_bytes_respuesta = 1024
+        try:
+            compuerta.abrir(f"{url_base}/gigante", timeout=2.0)
+            raise AssertionError("Compuerta permitió respuesta HTTP superior al límite de bytes.")
+        except ValueError:
+            pass
+        finally:
+            compuerta.maximo_bytes_respuesta = 2 * 1024 * 1024
+
+        for ruta_insegura in ("/redir-file", "/redir-linklocal", "/redir-bucle"):
+            try:
+                compuerta.abrir(f"{url_base}{ruta_insegura}", timeout=2.0)
+                raise AssertionError(f"Compuerta permitió redirección insegura: {ruta_insegura}")
+            except ValueError:
+                pass
+
+        # Prove-It F-004: verificación de os.fsync en escritura atómica de bóveda y ajustes
+        llamadas_fsync: list[int] = []
+        fsync_real = os.fsync
+
+        def _espiar_fsync(fd: int) -> None:
+            llamadas_fsync.append(fd)
+            fsync_real(fd)
+
+        with unittest.mock.patch("os.fsync", side_effect=_espiar_fsync):
+            gb.guardar_configuracion_segura("prueba_fsync", "ok")
+            ajustes.guardar()
+        _asegurar(
+            len(llamadas_fsync) >= 4,
+            f"Se esperaban llamadas os.fsync en bóveda y ajustes (archivo + dir), obtenidas: {len(llamadas_fsync)}",
+        )
+        gb.eliminar_configuracion_segura("prueba_fsync")
 
         tasas = compuerta.obtener_tasas_remotas(f"{url_base}/tasas", timeout=2.0)
         _asegurar(tasas["VES"] == Decimal("40.000000"), "Lectura remota de tasas incorrecta.")

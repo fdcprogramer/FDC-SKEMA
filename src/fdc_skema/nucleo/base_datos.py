@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -135,17 +135,7 @@ def formatear_monto_contable(
 
 
 def convertir_a_decimal(valor: str | int | Decimal | None) -> Decimal:
-    if valor is None or valor == "":
-        return Decimal("0.00")
-    if isinstance(valor, Decimal):
-        return valor.quantize(DOS_DECIMALES, rounding=ROUND_HALF_UP)
-    if isinstance(valor, int):
-        return Decimal(valor).quantize(DOS_DECIMALES, rounding=ROUND_HALF_UP)
-    try:
-        normalizado = _normalizar_numero_texto(str(valor))
-        return Decimal(normalizado).quantize(DOS_DECIMALES, rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError):
-        return Decimal("0.00")
+    return convertir_a_decimal_precision(valor, decimales=2)
 
 
 def formatear_texto_moneda(valor: str | int | Decimal | None) -> str:
@@ -153,17 +143,7 @@ def formatear_texto_moneda(valor: str | int | Decimal | None) -> str:
 
 
 def convertir_tasa_decimal(valor: str | int | Decimal | None) -> Decimal:
-    if valor is None or valor == "":
-        return Decimal("0.000000")
-    if isinstance(valor, Decimal):
-        return valor.quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
-    if isinstance(valor, int):
-        return Decimal(valor).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
-    try:
-        normalizado = _normalizar_numero_texto(str(valor))
-        return Decimal(normalizado).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError):
-        return Decimal("0.000000")
+    return convertir_a_decimal_precision(valor, decimales=6)
 
 
 def formatear_tasa_moneda(valor: str | int | Decimal | None) -> str:
@@ -569,7 +549,7 @@ class GestorBaseDatos:
             os.chmod(carpeta, 0o700)
         except OSError:
             pass
-        marca = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        marca = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S_%f")
         destino: Path | None = None
         if es_boveda:
             if not self.ruta_boveda.exists():
@@ -743,14 +723,30 @@ class GestorBaseDatos:
         return datos
 
     @staticmethod
-    def _escritura_atomica(destino: Path, datos: bytes) -> None:
+    def _sincronizar_directorio(directorio: Path) -> None:
+        try:
+            descriptor_dir = os.open(str(directorio), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(descriptor_dir)
+        except OSError:
+            pass
+        finally:
+            os.close(descriptor_dir)
+
+    @classmethod
+    def _escritura_atomica(cls, destino: Path, datos: bytes) -> None:
         destino.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         descriptor, temporal = tempfile.mkstemp(prefix="fdc-skema-", dir=str(destino.parent))
         try:
             os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "wb") as archivo:
                 archivo.write(datos)
+                archivo.flush()
+                os.fsync(archivo.fileno())
             os.replace(temporal, destino)
+            cls._sincronizar_directorio(destino.parent)
         finally:
             if os.path.exists(temporal):
                 try:
@@ -963,7 +959,7 @@ class GestorBaseDatos:
         if crear_respaldo_previo:
             carpeta_respaldo = self.ruta_bd.parent / "respaldos_purga"
             carpeta_respaldo.mkdir(parents=True, exist_ok=True, mode=0o700)
-            sello = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            sello = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S_%f")
             if self.tiene_boveda:
                 self._persistir_memoria_activa()
                 ruta_respaldo = carpeta_respaldo / f"respaldo_previo_purga_{sello}.boveda"

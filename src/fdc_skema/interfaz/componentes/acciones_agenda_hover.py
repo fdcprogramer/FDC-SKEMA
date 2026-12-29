@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
@@ -241,7 +241,7 @@ class DialogoPosponerActividad(QDialog):
             instante_ini = datetime(fecha_base.year, fecha_base.month, fecha_base.day, hh, mm)
             nuevo_ini = instante_ini + timedelta(hours=1)
         else:
-            ahora = datetime.now().replace(minute=0, second=0, microsecond=0)
+            ahora = datetime.now(timezone.utc).astimezone().replace(minute=0, second=0, microsecond=0)
             nuevo_ini = ahora + timedelta(hours=1)
             nuevo_ini = nuevo_ini.replace(
                 year=fecha_base.year,

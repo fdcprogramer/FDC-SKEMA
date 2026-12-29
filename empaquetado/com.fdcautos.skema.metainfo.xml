@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.1.8" date="2026-12-28">
+      <description>
+        <p>Fijación permanente de la esquina o posición del widget flotante al desplegar el Espacio de Trabajo y replegar con Esc (o Ctrl+Alt+A) en KDE Plasma 6 Wayland (KWin) y X11, más endurecimiento integral de seguridad y rendimiento (auditoría fdc-audit 11/11): compuerta HTTP acotada a 2 MiB con redirecciones seguras, protección CSV Formula Injection, backoff y re-bloqueo 2FA TOTP, durabilidad os.fsync en bóveda/ajustes, sincronización asíncrona de tasas en QThreadPool, cálculo de saldos SQL O(1), DTSTAMP UTC conforme a RFC 5545 y modularización de ControladorAplicacion.</p>
+      </description>
+    </release>
     <release version="0.1.7" date="2026-12-26">
       <description>
         <p>Reencuadre multimonitor exacto del widget flotante al desplegar o plegar el itinerario lateral en KWin 6 Wayland y X11: evita que el clic en un día dispare startSystemMove(), mantiene la expansión dentro del monitor de origen (PlacementArea) sin saltar a pantallas vecinas ni salirse del borde, y rescata automáticamente posiciones fuera de pantalla al iniciar.</p>

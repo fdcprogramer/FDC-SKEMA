@@ -27,3 +27,6 @@ dist/
 *.tmp
 backups/
 exports/
+
+# --- Auditoría local fdc-audit ---
+.fdc-audit/

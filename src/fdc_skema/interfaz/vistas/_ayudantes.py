@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
 )
 
-from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
+from fdc_skema.nucleo.base_datos import formatear_monto_contable
 
 _DECIMALES_MONTO_UI: int = 2
 

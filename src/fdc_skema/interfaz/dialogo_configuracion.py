@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -1440,7 +1440,7 @@ class DialogoConfiguracion(QDialog):
             self.gestor_ajustes.cache_tasas_mundiales = {
                 cod: formatear_tasa_moneda(val) for cod, val in tasas_usd.items()
             }
-            self.gestor_ajustes.fecha_actualizacion_tasas = datetime.now().strftime("%Y-%m-%d %H:%M")
+            self.gestor_ajustes.fecha_actualizacion_tasas = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
             servicio = ServicioFinanzas(self.gestor_bd)
             principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
             tasa_base = convertir_tasa_decimal(tasas_usd.get(principal, Decimal("1.000000")))

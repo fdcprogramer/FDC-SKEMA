@@ -228,160 +228,130 @@ class GestorIdioma(QObject):
         finally:
             self._aplicando = False
 
-    def _traducir_arbol_interno(self, raiz: QWidget) -> None:
-        nodos: list[QWidget] = [raiz, *raiz.findChildren(QWidget)]
-        for w in nodos:
-            if w.windowTitle():
+    def _traducir_pestanas_contenedor(
+        self,
+        w: QTabWidget | QTabBar,
+        prefijo: str,
+    ) -> None:
+        """Traduce textos y tooltips de pestañas en QTabWidget o QTabBar."""
+        for idx in range(w.count()):
+            self._sincronizar_propiedad(
+                w,
+                f"{prefijo}Text_{idx}",
+                w.tabText(idx),
+                lambda txt, cont=w, i=idx: cont.setTabText(i, txt),
+            )
+            tip = w.tabToolTip(idx)
+            if tip:
                 self._sincronizar_propiedad(
-                    w, "windowTitle", w.windowTitle(), w.setWindowTitle
+                    w,
+                    f"{prefijo}ToolTip_{idx}",
+                    tip,
+                    lambda txt, cont=w, i=idx: cont.setTabToolTip(i, txt),
                 )
-            if w.toolTip():
-                self._sincronizar_propiedad(w, "toolTip", w.toolTip(), w.setToolTip)
 
-            if isinstance(w, QLabel):
-                self._sincronizar_propiedad(w, "text", w.text(), w.setText)
-            elif isinstance(w, QAbstractButton):
-                self._sincronizar_propiedad(w, "text", w.text(), w.setText)
-            elif isinstance(w, QGroupBox):
-                self._sincronizar_propiedad(w, "title", w.title(), w.setTitle)
-            elif isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)):
-                ph = w.placeholderText()
-                if ph:
-                    self._sincronizar_propiedad(
-                        w, "placeholderText", ph, w.setPlaceholderText
-                    )
-            elif isinstance(w, QProgressBar):
-                fmt = w.format()
-                if fmt:
-                    self._sincronizar_propiedad(w, "format", fmt, w.setFormat)
-            elif isinstance(w, QSpinBox):
-                suf = w.suffix()
-                if suf:
-                    self._sincronizar_propiedad(w, "suffix", suf, w.setSuffix)
-                sp = w.specialValueText()
-                if sp:
-                    self._sincronizar_propiedad(
-                        w, "specialValueText", sp, w.setSpecialValueText
-                    )
-            elif isinstance(w, QTabWidget):
-                for idx in range(w.count()):
-                    self._sincronizar_propiedad(
-                        w,
-                        f"tabText_{idx}",
-                        w.tabText(idx),
-                        lambda txt, tw=w, i=idx: tw.setTabText(i, txt),
-                    )
-                    tip = w.tabToolTip(idx)
-                    if tip:
-                        self._sincronizar_propiedad(
-                            w,
-                            f"tabToolTip_{idx}",
-                            tip,
-                            lambda txt, tw=w, i=idx: tw.setTabToolTip(i, txt),
-                        )
-            elif isinstance(w, QTabBar):
-                for idx in range(w.count()):
-                    self._sincronizar_propiedad(
-                        w,
-                        f"tabBarText_{idx}",
-                        w.tabText(idx),
-                        lambda txt, tb=w, i=idx: tb.setTabText(i, txt),
-                    )
-                    tip = w.tabToolTip(idx)
-                    if tip:
-                        self._sincronizar_propiedad(
-                            w,
-                            f"tabBarToolTip_{idx}",
-                            tip,
-                            lambda txt, tb=w, i=idx: tb.setTabToolTip(i, txt),
-                        )
-            elif isinstance(w, QComboBox):
-                w.blockSignals(True)
-                try:
-                    for idx in range(w.count()):
-                        actual = w.itemText(idx)
-                        guardado = w.itemData(idx, ROL_ORIGEN_ES)
-                        ultimo = w.property(f"_fdc_cmb_mostrado_{idx}")
-                        if guardado is None or (
-                            isinstance(ultimo, str) and actual != ultimo
-                        ):
-                            guardado = actual
-                            w.setItemData(idx, guardado, ROL_ORIGEN_ES)
-                        origen_str = str(guardado)
-                        destino = (
-                            origen_str
-                            if self._idioma_efectivo == "es"
-                            else traducir_texto(origen_str, self._idioma_efectivo)
-                        )
-                        w.setProperty(f"_fdc_cmb_mostrado_{idx}", destino)
-                        if actual != destino:
-                            w.setItemText(idx, destino)
-                finally:
-                    w.blockSignals(False)
-            elif isinstance(w, QTableWidget):
-                for col in range(w.columnCount()):
-                    item_h = w.horizontalHeaderItem(col)
-                    if item_h is not None:
-                        guardado = item_h.data(ROL_ORIGEN_ES)
-                        actual = item_h.text()
-                        if guardado is None:
-                            guardado = actual
-                            item_h.setData(ROL_ORIGEN_ES, guardado)
-                        destino = (
-                            str(guardado)
-                            if self._idioma_efectivo == "es"
-                            else traducir_texto(str(guardado), self._idioma_efectivo)
-                        )
-                        if actual != destino:
-                            item_h.setText(destino)
-                for fila in range(w.rowCount()):
-                    for col in range(w.columnCount()):
-                        item_c = w.item(fila, col)
-                        if item_c is None:
-                            continue
-                        actual = item_c.text()
-                        guardado = item_c.data(ROL_ORIGEN_ES)
-                        if guardado is None:
-                            if not _es_celda_traducible(actual):
-                                continue
-                            guardado = actual
-                            item_c.setData(ROL_ORIGEN_ES, guardado)
-                        destino = (
-                            str(guardado)
-                            if self._idioma_efectivo == "es"
-                            else traducir_texto(str(guardado), self._idioma_efectivo)
-                        )
-                        if actual != destino:
-                            item_c.setText(destino)
-            elif isinstance(w, QListWidget):
-                for fila in range(w.count()):
-                    item_l = w.item(fila)
-                    if item_l is None:
-                        continue
-                    actual = item_l.text()
-                    guardado = item_l.data(ROL_ORIGEN_ES)
-                    if guardado is None:
-                        guardado = actual
-                        item_l.setData(ROL_ORIGEN_ES, guardado)
-                    destino = (
-                        str(guardado)
-                        if self._idioma_efectivo == "es"
-                        else traducir_texto(str(guardado), self._idioma_efectivo)
-                    )
-                    if actual != destino:
-                        item_l.setText(destino)
-            elif isinstance(w, QMenu):
-                self._traducir_menu_interno(w)
+    def _traducir_combo(self, w: QComboBox) -> None:
+        """Traduce los elementos de un QComboBox preservando el texto origen en español."""
+        w.blockSignals(True)
+        try:
+            for idx in range(w.count()):
+                actual = w.itemText(idx)
+                guardado = w.itemData(idx, ROL_ORIGEN_ES)
+                ultimo = w.property(f"_fdc_cmb_mostrado_{idx}")
+                if guardado is None or (isinstance(ultimo, str) and actual != ultimo):
+                    guardado = actual
+                    w.setItemData(idx, guardado, ROL_ORIGEN_ES)
+                origen_str = str(guardado)
+                destino = (
+                    origen_str
+                    if self._idioma_efectivo == "es"
+                    else traducir_texto(origen_str, self._idioma_efectivo)
+                )
+                w.setProperty(f"_fdc_cmb_mostrado_{idx}", destino)
+                if actual != destino:
+                    w.setItemText(idx, destino)
+        finally:
+            w.blockSignals(False)
 
+    def _traducir_item_simple(self, item: object, solo_si_traducible: bool = False) -> None:
+        actual = item.text()
+        guardado = item.data(ROL_ORIGEN_ES)
+        if guardado is None:
+            if solo_si_traducible and not _es_celda_traducible(actual):
+                return
+            guardado = actual
+            item.setData(ROL_ORIGEN_ES, guardado)
+        destino = (
+            str(guardado)
+            if self._idioma_efectivo == "es"
+            else traducir_texto(str(guardado), self._idioma_efectivo)
+        )
+        if actual != destino:
+            item.setText(destino)
+
+    def _traducir_tabla(self, w: QTableWidget) -> None:
+        """Traduce encabezados horizontales y celdas traducibles de un QTableWidget."""
+        for col in range(w.columnCount()):
+            item_h = w.horizontalHeaderItem(col)
+            if item_h is not None:
+                self._traducir_item_simple(item_h)
+        for fila in range(w.rowCount()):
+            for col in range(w.columnCount()):
+                item_c = w.item(fila, col)
+                if item_c is not None:
+                    self._traducir_item_simple(item_c, solo_si_traducible=True)
+
+    def _traducir_lista(self, w: QListWidget) -> None:
+        """Traduce los elementos visibles de un QListWidget."""
+        for fila in range(w.count()):
+            item_l = w.item(fila)
+            if item_l is not None:
+                self._traducir_item_simple(item_l)
+
+    def _traducir_widget_individual(self, w: QWidget) -> None:
+        """Aplica la traducción adecuada según el tipo concreto de QWidget."""
+        if w.windowTitle():
+            self._sincronizar_propiedad(w, "windowTitle", w.windowTitle(), w.setWindowTitle)
+        if w.toolTip():
+            self._sincronizar_propiedad(w, "toolTip", w.toolTip(), w.setToolTip)
+
+        if isinstance(w, (QLabel, QAbstractButton)):
+            self._sincronizar_propiedad(w, "text", w.text(), w.setText)
+        elif isinstance(w, QGroupBox):
+            self._sincronizar_propiedad(w, "title", w.title(), w.setTitle)
+        elif isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)):
+            if w.placeholderText():
+                self._sincronizar_propiedad(w, "placeholderText", w.placeholderText(), w.setPlaceholderText)
+        elif isinstance(w, QProgressBar):
+            if w.format():
+                self._sincronizar_propiedad(w, "format", w.format(), w.setFormat)
+        elif isinstance(w, QSpinBox):
+            if w.suffix():
+                self._sincronizar_propiedad(w, "suffix", w.suffix(), w.setSuffix)
+            if w.specialValueText():
+                self._sincronizar_propiedad(w, "specialValueText", w.specialValueText(), w.setSpecialValueText)
+        elif isinstance(w, QTabWidget):
+            self._traducir_pestanas_contenedor(w, "tab")
+        elif isinstance(w, QTabBar):
+            self._traducir_pestanas_contenedor(w, "tabBar")
+        elif isinstance(w, QComboBox):
+            self._traducir_combo(w)
+        elif isinstance(w, QTableWidget):
+            self._traducir_tabla(w)
+        elif isinstance(w, QListWidget):
+            self._traducir_lista(w)
+        elif isinstance(w, QMenu):
+            self._traducir_menu_interno(w)
+
+    def _traducir_arbol_interno(self, raiz: QWidget) -> None:
+        """Recorre un árbol QWidget y sus QAction aplicando el idioma activo."""
+        for w in [raiz, *raiz.findChildren(QWidget)]:
+            self._traducir_widget_individual(w)
         for accion in raiz.findChildren(QAction):
             if accion.text():
-                self._sincronizar_propiedad(
-                    accion, "text", accion.text(), accion.setText
-                )
+                self._sincronizar_propiedad(accion, "text", accion.text(), accion.setText)
             if accion.toolTip():
-                self._sincronizar_propiedad(
-                    accion, "toolTip", accion.toolTip(), accion.setToolTip
-                )
+                self._sincronizar_propiedad(accion, "toolTip", accion.toolTip(), accion.setToolTip)
 
 
 _INSTANCIA_GESTOR_IDIOMA: GestorIdioma | None = None

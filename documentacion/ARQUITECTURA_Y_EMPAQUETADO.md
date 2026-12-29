@@ -100,8 +100,8 @@ El script reproducible [`empaquetado/construir_paquetes.sh`](../empaquetado/cons
 
 1. **Rueda limpia y sdist:** `uv build --wheel --sdist --out-dir dist`.
 2. **Runtime Python 3.13 autocontenido y podado:** copia la instalación base de Python 3.13 + únicamente `PySide6`, `shiboken6`, `cryptography`, `cffi`, `pycparser`, `segno` y `fdc_skema`. Calcula con `readelf -d` la **clausura transitiva exacta `DT_NEEDED`** en `PySide6/Qt/lib` para eliminar `WebEngine`, `FFmpeg`, `3D`, `Designer`, `QML` y herramientas de desarrollo sin perder ninguna biblioteca requerida en Wayland, X11, PDF, TLS o SVG.
-3. **`.deb` (`dist/fdc-skema_0.1.7_amd64.deb`):** instala en `/opt/fdc-skema/runtime/`, expone `/usr/bin/fdc-skema`, entrada `.desktop`, iconos SVG/PNG (`hicolor`) y metadatos AppStream. Desinstalar o actualizar conserva intactos los datos del usuario.
-4. **`.AppImage` Tipo 2 (`dist/FDC-SKEMA-0.1.7-x86_64.AppImage`):** utiliza `empaquetado/runtime_appimage.c` (ELF64 puro compilado solo contra `libc`, firma `AI\x02` en bytes `8..10` y SquashFS XZ en offset `65536`). Monta vía `squashfuse` si está disponible o extrae automáticamente en caché XDG con `unsquashfs`, funcionando sin `libfuse2`.
+3. **`.deb` (`dist/fdc-skema_0.1.8_amd64.deb`):** instala en `/opt/fdc-skema/runtime/`, expone `/usr/bin/fdc-skema`, entrada `.desktop`, iconos SVG/PNG (`hicolor`) y metadatos AppStream. Desinstalar o actualizar conserva intactos los datos del usuario.
+4. **`.AppImage` Tipo 2 (`dist/FDC-SKEMA-0.1.8-x86_64.AppImage`):** utiliza `empaquetado/runtime_appimage.c` (ELF64 puro compilado solo contra `libc`, firma `AI\x02` en bytes `8..10` y SquashFS XZ en offset `65536`). Monta vía `squashfuse` si está disponible o extrae automáticamente en caché XDG con `unsquashfs`, funcionando sin `libfuse2`.
 5. **`.tar.gz` portable y `SHA256SUMS.txt`:** empaqueta el mismo runtime relocalizable para usuarios que prefieran extracción manual.
 
 ---

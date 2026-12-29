@@ -419,7 +419,7 @@ RUNTIME_BIN="$DIR_BUILD/runtime_appimage"
 RUNTIME_PAD="$DIR_BUILD/runtime_appimage_pad.bin"
 PAYLOAD_SQFS="$DIR_BUILD/payload.sqfs"
 
-gcc -O2 -Wall -Wextra -Werror -o "$RUNTIME_BIN" "$RAIZ/empaquetado/runtime_appimage.c"
+gcc -O2 -Wall -Wextra -Werror -DVERSION_RUNTIME="\"${VERSION}\"" -o "$RUNTIME_BIN" "$RAIZ/empaquetado/runtime_appimage.c"
 strip "$RUNTIME_BIN"
 TAM_RT="$(wc -c < "$RUNTIME_BIN")"
 if (( TAM_RT > OFFSET_SQFS )); then

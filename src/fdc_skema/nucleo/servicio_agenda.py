@@ -12,7 +12,7 @@ import calendar
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fdc_skema.nucleo.base_datos import (
@@ -472,11 +472,297 @@ class ServicioAgenda:
             filas = conexion.execute(sql, parametros).fetchall()
         return [self._fila_a_evento(fila) for fila in filas]
 
+    @staticmethod
+    def _compromiso_oculto_por_ajuste(
+        ajustes_comp: dict[str, dict[str, object]],
+        clave_comp: str,
+        fecha_txt: str,
+    ) -> bool:
+        ajuste = ajustes_comp.get(clave_comp)
+        if ajuste is None:
+            return False
+        estado_aj = str(ajuste.get("estado") or "")
+        nueva_aj = str(ajuste.get("nueva_fecha") or "")
+        return estado_aj in ("completado", "eliminado") or (
+            estado_aj == "pospuesto" and nueva_aj != fecha_txt
+        )
+
+    @staticmethod
+    def _categoria_pagada_en_rango(
+        conexion: object,
+        id_categoria: int,
+        frec_cat: str,
+        dia_cat: object,
+        fecha_ref: date,
+    ) -> bool:
+        inicio_per, fin_per = rango_periodo_recurrencia(frec_cat, dia_cat, fecha_ref)
+        pagado = conexion.execute(
+            """
+            SELECT 1 FROM movimientos
+            WHERE id_categoria = ?
+              AND estado_pago = 'pagado'
+              AND fecha BETWEEN ? AND ?
+            LIMIT 1;
+            """,
+            (id_categoria, inicio_per, fin_per),
+        ).fetchone()
+        return pagado is not None
+
+    def _consultar_eventos_dia(
+        self,
+        conexion: object,
+        fecha_txt: str,
+        ambito_limpio: str | None,
+    ) -> list[EventoAgenda]:
+        sql_ev = """
+            SELECT id, titulo, tipo_registro, fecha_inicio, hora_inicio, fecha_fin,
+                   hora_fin, ambito, completado, minutos_aviso, notificado,
+                   es_festivo_regional, notas, codigo_externo
+            FROM eventos_agenda
+            WHERE fecha_inicio = ?
+        """
+        params: list[object] = [fecha_txt]
+        if ambito_limpio:
+            sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
+            params.append(ambito_limpio)
+        sql_ev += " ORDER BY CASE WHEN hora_inicio = '' THEN '99:99' ELSE hora_inicio END ASC, id ASC;"
+        return [self._fila_a_evento(fila) for fila in conexion.execute(sql_ev, params).fetchall()]
+
+    @staticmethod
+    def _agregar_pendientes_dia(
+        conexion: object,
+        fecha_obj: date,
+        hoy: date,
+        ambito_limpio: str | None,
+        compromisos: list[CompromisoFinancieroDia],
+    ) -> None:
+        sql_mov = """
+            SELECT m.id, m.tipo, m.ambito, m.monto, m.monto_abonado,
+                   m.codigo_moneda, m.descripcion,
+                   COALESCE(c.nombre, 'Sin categoría') AS nombre_categoria
+            FROM movimientos m
+            LEFT JOIN categorias c ON c.id = m.id_categoria
+            WHERE m.fecha = ? AND m.estado_pago = 'pendiente'
+        """
+        params: list[object] = [fecha_obj.isoformat()]
+        if ambito_limpio:
+            sql_mov += " AND m.ambito = ?"
+            params.append(ambito_limpio)
+        sql_mov += " ORDER BY m.id ASC;"
+        for fila in conexion.execute(sql_mov, params).fetchall():
+            concepto = str(fila["descripcion"] or "").strip() or str(fila["nombre_categoria"])
+            restante = max(
+                Decimal("0.00"),
+                convertir_a_decimal(fila["monto"]) - convertir_a_decimal(fila["monto_abonado"]),
+            )
+            compromisos.append(
+                CompromisoFinancieroDia(
+                    origen="movimiento_pendiente",
+                    id_referencia=int(fila["id"]),
+                    concepto=concepto,
+                    monto=restante,
+                    codigo_moneda=str(fila["codigo_moneda"]),
+                    ambito=str(fila["ambito"]),
+                    tipo_flujo=str(fila["tipo"]),
+                    vencido=fecha_obj < hoy,
+                    clave_ocurrencia=f"movimiento_pendiente:{int(fila['id'])}",
+                )
+            )
+
+    def _agregar_pagos_fijos_dia(
+        self,
+        conexion: object,
+        fecha_obj: date,
+        hoy: date,
+        ambito_limpio: str | None,
+        moneda_principal: str,
+        ajustes_comp: dict[str, dict[str, object]],
+        compromisos: list[CompromisoFinancieroDia],
+        claves_incluidas: set[str],
+    ) -> None:
+        fecha_txt = fecha_obj.isoformat()
+        sql_fijos = """
+            SELECT c.id, c.nombre, c.flujo, c.ambito, c.presupuesto_mensual,
+                   c.codigo_moneda, c.dia_vencimiento, c.frecuencia_recurrencia,
+                   c.mes_recurrencia
+            FROM categorias c
+            WHERE c.dia_vencimiento IS NOT NULL
+               OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
+        """
+        params: list[object] = []
+        if ambito_limpio:
+            sql_fijos += " AND c.ambito = ?"
+            params.append(ambito_limpio)
+        sql_fijos += " ORDER BY c.id ASC;"
+        for fila in conexion.execute(sql_fijos, params).fetchall():
+            frec_cat = str(fila["frecuencia_recurrencia"] or "")
+            if not categoria_vence_en_fecha(frec_cat, fila["dia_vencimiento"], fila["mes_recurrencia"], fecha_obj):
+                continue
+            clave_comp = f"pago_fijo:{int(fila['id'])}:{fecha_txt}"
+            if self._compromiso_oculto_por_ajuste(ajustes_comp, clave_comp, fecha_txt):
+                continue
+            if self._categoria_pagada_en_rango(conexion, int(fila["id"]), frec_cat, fila["dia_vencimiento"], fecha_obj):
+                continue
+            moneda_cat = str(fila["codigo_moneda"] or "").strip().upper() or moneda_principal
+            compromisos.append(
+                CompromisoFinancieroDia(
+                    origen="pago_fijo",
+                    id_referencia=int(fila["id"]),
+                    concepto=f"Pago fijo: {fila['nombre']}",
+                    monto=convertir_a_decimal(fila["presupuesto_mensual"]),
+                    codigo_moneda=moneda_cat,
+                    ambito=str(fila["ambito"]),
+                    tipo_flujo=str(fila["flujo"]),
+                    vencido=fecha_obj < hoy,
+                    clave_ocurrencia=clave_comp,
+                )
+            )
+            claves_incluidas.add(clave_comp)
+
+    def _agregar_cortes_deuda_dia(
+        self,
+        conexion: object,
+        fecha_obj: date,
+        hoy: date,
+        ambito_limpio: str | None,
+        ajustes_comp: dict[str, dict[str, object]],
+        compromisos: list[CompromisoFinancieroDia],
+        claves_incluidas: set[str],
+    ) -> None:
+        fecha_txt = fecha_obj.isoformat()
+        ultimo_dia_mes = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
+        condicion_corte = "dia_corte >= ?" if fecha_obj.day == ultimo_dia_mes else "dia_corte = ?"
+        sql_deudas = f"""
+            SELECT id, nombre, ambito, saldo_pendiente, pago_minimo_mensual, codigo_moneda
+            FROM deudas
+            WHERE dia_corte IS NOT NULL
+              AND {condicion_corte}
+        """
+        params: list[object] = [fecha_obj.day]
+        if ambito_limpio:
+            sql_deudas += " AND ambito = ?"
+            params.append(ambito_limpio)
+        sql_deudas += " ORDER BY id ASC;"
+        for fila in conexion.execute(sql_deudas, params).fetchall():
+            if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
+                continue
+            clave_comp = f"corte_deuda:{int(fila['id'])}:{fecha_txt}"
+            if self._compromiso_oculto_por_ajuste(ajustes_comp, clave_comp, fecha_txt):
+                continue
+            compromisos.append(
+                CompromisoFinancieroDia(
+                    origen="corte_deuda",
+                    id_referencia=int(fila["id"]),
+                    concepto=f"Corte de deuda: {fila['nombre']}",
+                    monto=convertir_a_decimal(fila["pago_minimo_mensual"]),
+                    codigo_moneda=str(fila["codigo_moneda"]),
+                    ambito=str(fila["ambito"]),
+                    tipo_flujo="gasto",
+                    vencido=fecha_obj < hoy,
+                    clave_ocurrencia=clave_comp,
+                )
+            )
+            claves_incluidas.add(clave_comp)
+
+    def _construir_compromiso_pospuesto_dia(
+        self,
+        conexion: object,
+        clave_aj: str,
+        datos_aj: dict[str, object],
+        fecha_obj: date,
+        hoy: date,
+        ambito_limpio: str | None,
+        moneda_principal: str,
+    ) -> CompromisoFinancieroDia | None:
+        try:
+            id_ref = int(datos_aj.get("id_referencia") or 0)
+            fecha_ori_obj = date.fromisoformat(str(datos_aj.get("fecha_origen") or ""))
+        except (TypeError, ValueError):
+            return None
+        if id_ref <= 0:
+            return None
+        origen = str(datos_aj.get("origen") or "")
+        if origen == "pago_fijo":
+            fila_cat = conexion.execute(
+                """
+                SELECT id, nombre, flujo, ambito, presupuesto_mensual,
+                       codigo_moneda, dia_vencimiento, frecuencia_recurrencia
+                FROM categorias WHERE id = ?;
+                """,
+                (id_ref,),
+            ).fetchone()
+            if fila_cat is None or (ambito_limpio and str(fila_cat["ambito"]).strip().lower() != ambito_limpio):
+                return None
+            if self._categoria_pagada_en_rango(
+                conexion, id_ref, str(fila_cat["frecuencia_recurrencia"] or ""), fila_cat["dia_vencimiento"], fecha_ori_obj
+            ):
+                return None
+            moneda_cat = str(fila_cat["codigo_moneda"] or "").strip().upper() or moneda_principal
+            return CompromisoFinancieroDia(
+                origen="pago_fijo",
+                id_referencia=id_ref,
+                concepto=f"Pago fijo: {fila_cat['nombre']}",
+                monto=convertir_a_decimal(fila_cat["presupuesto_mensual"]),
+                codigo_moneda=moneda_cat,
+                ambito=str(fila_cat["ambito"]),
+                tipo_flujo=str(fila_cat["flujo"]),
+                vencido=fecha_obj < hoy,
+                clave_ocurrencia=clave_aj,
+            )
+        if origen == "corte_deuda":
+            fila_deuda = conexion.execute(
+                "SELECT id, nombre, ambito, saldo_pendiente, pago_minimo_mensual, codigo_moneda FROM deudas WHERE id = ?;",
+                (id_ref,),
+            ).fetchone()
+            if fila_deuda is None or (ambito_limpio and str(fila_deuda["ambito"]).strip().lower() != ambito_limpio):
+                return None
+            if convertir_a_decimal(fila_deuda["saldo_pendiente"]) <= Decimal("0.00"):
+                return None
+            return CompromisoFinancieroDia(
+                origen="corte_deuda",
+                id_referencia=id_ref,
+                concepto=f"Corte de deuda: {fila_deuda['nombre']}",
+                monto=convertir_a_decimal(fila_deuda["pago_minimo_mensual"]),
+                codigo_moneda=str(fila_deuda["codigo_moneda"]),
+                ambito=str(fila_deuda["ambito"]),
+                tipo_flujo="gasto",
+                vencido=fecha_obj < hoy,
+                clave_ocurrencia=clave_aj,
+            )
+        return None
+
+    def _agregar_pospuestos_dia(
+        self,
+        conexion: object,
+        fecha_obj: date,
+        hoy: date,
+        ambito_limpio: str | None,
+        moneda_principal: str,
+        ajustes_comp: dict[str, dict[str, object]],
+        compromisos: list[CompromisoFinancieroDia],
+        claves_incluidas: set[str],
+    ) -> None:
+        fecha_txt = fecha_obj.isoformat()
+        for clave_aj, datos_aj in sorted(ajustes_comp.items()):
+            if clave_aj in claves_incluidas or str(datos_aj.get("estado") or "") != "pospuesto":
+                continue
+            nueva_aj = str(datos_aj.get("nueva_fecha") or "")
+            fecha_ori_txt = str(datos_aj.get("fecha_origen") or "")
+            if nueva_aj != fecha_txt or not fecha_ori_txt or nueva_aj == fecha_ori_txt:
+                continue
+            comp = self._construir_compromiso_pospuesto_dia(
+                conexion, clave_aj, datos_aj, fecha_obj, hoy, ambito_limpio, moneda_principal
+            )
+            if comp is not None:
+                compromisos.append(comp)
+                claves_incluidas.add(clave_aj)
+
     def obtener_resumen_dia(
         self,
         fecha_consulta: date | str,
         ambito: str | None = None,
     ) -> ResumenDia:
+        """Compila eventos de agenda y compromisos financieros proyectados para una fecha."""
         fecha_obj = (
             fecha_consulta
             if isinstance(fecha_consulta, date)
@@ -484,264 +770,221 @@ class ServicioAgenda:
         )
         fecha_txt = fecha_obj.isoformat()
         hoy = date.today()
-        ultimo_dia_mes = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
-        prefijo_mes = f"{fecha_obj.year:04d}-{fecha_obj.month:02d}"
         moneda_principal = self._obtener_codigo_moneda_principal()
         ambito_limpio = ambito.strip().lower() if ambito else None
         ajustes_comp = self._cargar_ajustes_compromisos()
-
-        eventos: list[EventoAgenda] = []
         compromisos: list[CompromisoFinancieroDia] = []
         claves_incluidas: set[str] = set()
 
         with self.gestor_bd.conectar() as conexion:
-            sql_ev = """
-                SELECT id, titulo, tipo_registro, fecha_inicio, hora_inicio, fecha_fin,
-                       hora_fin, ambito, completado, minutos_aviso, notificado,
-                       es_festivo_regional, notas, codigo_externo
-                FROM eventos_agenda
-                WHERE fecha_inicio = ?
-            """
-            params_ev: list[object] = [fecha_txt]
-            if ambito_limpio:
-                sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
-                params_ev.append(ambito_limpio)
-            sql_ev += " ORDER BY CASE WHEN hora_inicio = '' THEN '99:99' ELSE hora_inicio END ASC, id ASC;"
-            eventos = [
-                self._fila_a_evento(fila)
-                for fila in conexion.execute(sql_ev, params_ev).fetchall()
-            ]
-
-            sql_mov = """
-                SELECT m.id, m.tipo, m.ambito, m.monto, m.monto_abonado,
-                       m.codigo_moneda, m.descripcion,
-                       COALESCE(c.nombre, 'Sin categoría') AS nombre_categoria
-                FROM movimientos m
-                LEFT JOIN categorias c ON c.id = m.id_categoria
-                WHERE m.fecha = ? AND m.estado_pago = 'pendiente'
-            """
-            params_mov: list[object] = [fecha_txt]
-            if ambito_limpio:
-                sql_mov += " AND m.ambito = ?"
-                params_mov.append(ambito_limpio)
-            sql_mov += " ORDER BY m.id ASC;"
-            for fila in conexion.execute(sql_mov, params_mov).fetchall():
-                concepto = str(fila["descripcion"] or "").strip() or str(fila["nombre_categoria"])
-                restante = max(
-                    Decimal("0.00"),
-                    convertir_a_decimal(fila["monto"]) - convertir_a_decimal(fila["monto_abonado"]),
-                )
-                compromisos.append(
-                    CompromisoFinancieroDia(
-                        origen="movimiento_pendiente",
-                        id_referencia=int(fila["id"]),
-                        concepto=concepto,
-                        monto=restante,
-                        codigo_moneda=str(fila["codigo_moneda"]),
-                        ambito=str(fila["ambito"]),
-                        tipo_flujo=str(fila["tipo"]),
-                        vencido=fecha_obj < hoy,
-                        clave_ocurrencia=f"movimiento_pendiente:{int(fila['id'])}",
-                    )
-                )
-
-            sql_fijos = """
-                SELECT c.id, c.nombre, c.flujo, c.ambito, c.presupuesto_mensual,
-                       c.codigo_moneda, c.dia_vencimiento, c.frecuencia_recurrencia,
-                       c.mes_recurrencia
-                FROM categorias c
-                WHERE c.dia_vencimiento IS NOT NULL
-                   OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
-            """
-            params_fijos: list[object] = []
-            if ambito_limpio:
-                sql_fijos += " AND c.ambito = ?"
-                params_fijos.append(ambito_limpio)
-            sql_fijos += " ORDER BY c.id ASC;"
-            for fila in conexion.execute(sql_fijos, params_fijos).fetchall():
-                frec_cat = str(fila["frecuencia_recurrencia"] or "")
-                dia_cat = fila["dia_vencimiento"]
-                mes_cat = fila["mes_recurrencia"]
-                if not categoria_vence_en_fecha(frec_cat, dia_cat, mes_cat, fecha_obj):
-                    continue
-                clave_comp = f"pago_fijo:{int(fila['id'])}:{fecha_txt}"
-                ajuste_comp = ajustes_comp.get(clave_comp)
-                if ajuste_comp is not None:
-                    estado_aj = str(ajuste_comp.get("estado") or "")
-                    nueva_aj = str(ajuste_comp.get("nueva_fecha") or "")
-                    if estado_aj in ("completado", "eliminado") or (
-                        estado_aj == "pospuesto" and nueva_aj != fecha_txt
-                    ):
-                        continue
-                inicio_per, fin_per = rango_periodo_recurrencia(frec_cat, dia_cat, fecha_obj)
-                pagado = conexion.execute(
-                    """
-                    SELECT 1 FROM movimientos
-                    WHERE id_categoria = ?
-                      AND estado_pago = 'pagado'
-                      AND fecha BETWEEN ? AND ?
-                    LIMIT 1;
-                    """,
-                    (int(fila["id"]), inicio_per, fin_per),
-                ).fetchone()
-                if pagado is not None:
-                    continue
-                moneda_cat = str(fila["codigo_moneda"] or "").strip().upper() or moneda_principal
-                compromisos.append(
-                    CompromisoFinancieroDia(
-                        origen="pago_fijo",
-                        id_referencia=int(fila["id"]),
-                        concepto=f"Pago fijo: {fila['nombre']}",
-                        monto=convertir_a_decimal(fila["presupuesto_mensual"]),
-                        codigo_moneda=moneda_cat,
-                        ambito=str(fila["ambito"]),
-                        tipo_flujo=str(fila["flujo"]),
-                        vencido=fecha_obj < hoy,
-                        clave_ocurrencia=clave_comp,
-                    )
-                )
-                claves_incluidas.add(clave_comp)
-
-            condicion_corte = (
-                "dia_corte >= ?" if fecha_obj.day == ultimo_dia_mes else "dia_corte = ?"
+            eventos = self._consultar_eventos_dia(conexion, fecha_txt, ambito_limpio)
+            self._agregar_pendientes_dia(conexion, fecha_obj, hoy, ambito_limpio, compromisos)
+            self._agregar_pagos_fijos_dia(
+                conexion, fecha_obj, hoy, ambito_limpio, moneda_principal, ajustes_comp, compromisos, claves_incluidas
             )
-            sql_deudas = f"""
-                SELECT id, nombre, ambito, saldo_pendiente, pago_minimo_mensual, codigo_moneda
-                FROM deudas
-                WHERE dia_corte IS NOT NULL
-                  AND {condicion_corte}
-            """
-            params_deudas: list[object] = [fecha_obj.day]
-            if ambito_limpio:
-                sql_deudas += " AND ambito = ?"
-                params_deudas.append(ambito_limpio)
-            sql_deudas += " ORDER BY id ASC;"
-            for fila in conexion.execute(sql_deudas, params_deudas).fetchall():
-                if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
-                    continue
-                clave_comp = f"corte_deuda:{int(fila['id'])}:{fecha_txt}"
-                ajuste_comp = ajustes_comp.get(clave_comp)
-                if ajuste_comp is not None:
-                    estado_aj = str(ajuste_comp.get("estado") or "")
-                    nueva_aj = str(ajuste_comp.get("nueva_fecha") or "")
-                    if estado_aj in ("completado", "eliminado") or (
-                        estado_aj == "pospuesto" and nueva_aj != fecha_txt
-                    ):
-                        continue
-                compromisos.append(
-                    CompromisoFinancieroDia(
-                        origen="corte_deuda",
-                        id_referencia=int(fila["id"]),
-                        concepto=f"Corte de deuda: {fila['nombre']}",
-                        monto=convertir_a_decimal(fila["pago_minimo_mensual"]),
-                        codigo_moneda=str(fila["codigo_moneda"]),
-                        ambito=str(fila["ambito"]),
-                        tipo_flujo="gasto",
-                        vencido=fecha_obj < hoy,
-                        clave_ocurrencia=clave_comp,
-                    )
-                )
-                claves_incluidas.add(clave_comp)
-
-            # Proyección de ocurrencias pospuestas hacia esta fecha
-            for clave_aj, datos_aj in sorted(ajustes_comp.items()):
-                if clave_aj in claves_incluidas:
-                    continue
-                if str(datos_aj.get("estado") or "") != "pospuesto":
-                    continue
-                nueva_aj = str(datos_aj.get("nueva_fecha") or "")
-                fecha_ori_txt = str(datos_aj.get("fecha_origen") or "")
-                if nueva_aj != fecha_txt or not fecha_ori_txt or nueva_aj == fecha_ori_txt:
-                    continue
-                origen_aj = str(datos_aj.get("origen") or "")
-                try:
-                    id_ref_aj = int(datos_aj.get("id_referencia") or 0)
-                    fecha_ori_obj = date.fromisoformat(fecha_ori_txt)
-                except (TypeError, ValueError):
-                    continue
-                if id_ref_aj <= 0:
-                    continue
-
-                if origen_aj == "pago_fijo":
-                    fila_cat = conexion.execute(
-                        """
-                        SELECT id, nombre, flujo, ambito, presupuesto_mensual,
-                               codigo_moneda, dia_vencimiento, frecuencia_recurrencia
-                        FROM categorias
-                        WHERE id = ?;
-                        """,
-                        (id_ref_aj,),
-                    ).fetchone()
-                    if fila_cat is None:
-                        continue
-                    if ambito_limpio and str(fila_cat["ambito"]).strip().lower() != ambito_limpio:
-                        continue
-                    inicio_per, fin_per = rango_periodo_recurrencia(
-                        str(fila_cat["frecuencia_recurrencia"] or ""),
-                        fila_cat["dia_vencimiento"],
-                        fecha_ori_obj,
-                    )
-                    pagado = conexion.execute(
-                        """
-                        SELECT 1 FROM movimientos
-                        WHERE id_categoria = ?
-                          AND estado_pago = 'pagado'
-                          AND fecha BETWEEN ? AND ?
-                        LIMIT 1;
-                        """,
-                        (id_ref_aj, inicio_per, fin_per),
-                    ).fetchone()
-                    if pagado is not None:
-                        continue
-                    moneda_cat = (
-                        str(fila_cat["codigo_moneda"] or "").strip().upper() or moneda_principal
-                    )
-                    compromisos.append(
-                        CompromisoFinancieroDia(
-                            origen="pago_fijo",
-                            id_referencia=id_ref_aj,
-                            concepto=f"Pago fijo: {fila_cat['nombre']}",
-                            monto=convertir_a_decimal(fila_cat["presupuesto_mensual"]),
-                            codigo_moneda=moneda_cat,
-                            ambito=str(fila_cat["ambito"]),
-                            tipo_flujo=str(fila_cat["flujo"]),
-                            vencido=fecha_obj < hoy,
-                            clave_ocurrencia=clave_aj,
-                        )
-                    )
-                    claves_incluidas.add(clave_aj)
-                elif origen_aj == "corte_deuda":
-                    fila_deuda = conexion.execute(
-                        """
-                        SELECT id, nombre, ambito, saldo_pendiente,
-                               pago_minimo_mensual, codigo_moneda
-                        FROM deudas
-                        WHERE id = ?;
-                        """,
-                        (id_ref_aj,),
-                    ).fetchone()
-                    if fila_deuda is None:
-                        continue
-                    if ambito_limpio and str(fila_deuda["ambito"]).strip().lower() != ambito_limpio:
-                        continue
-                    if convertir_a_decimal(fila_deuda["saldo_pendiente"]) <= Decimal("0.00"):
-                        continue
-                    compromisos.append(
-                        CompromisoFinancieroDia(
-                            origen="corte_deuda",
-                            id_referencia=id_ref_aj,
-                            concepto=f"Corte de deuda: {fila_deuda['nombre']}",
-                            monto=convertir_a_decimal(fila_deuda["pago_minimo_mensual"]),
-                            codigo_moneda=str(fila_deuda["codigo_moneda"]),
-                            ambito=str(fila_deuda["ambito"]),
-                            tipo_flujo="gasto",
-                            vencido=fecha_obj < hoy,
-                            clave_ocurrencia=clave_aj,
-                        )
-                    )
-                    claves_incluidas.add(clave_aj)
+            self._agregar_cortes_deuda_dia(
+                conexion, fecha_obj, hoy, ambito_limpio, ajustes_comp, compromisos, claves_incluidas
+            )
+            self._agregar_pospuestos_dia(
+                conexion, fecha_obj, hoy, ambito_limpio, moneda_principal, ajustes_comp, compromisos, claves_incluidas
+            )
 
         return ResumenDia(fecha=fecha_txt, eventos=eventos, compromisos=compromisos)
+
+    @staticmethod
+    def _acumular_indicadores_eventos_mes(
+        conexion: object,
+        inicio_mes: str,
+        fin_mes: str,
+        ambito_limpio: str | None,
+        indicadores: dict[int, IndicadorDiaMes],
+    ) -> None:
+        sql_ev = """
+            SELECT fecha_inicio, tipo_registro, completado, es_festivo_regional
+            FROM eventos_agenda
+            WHERE fecha_inicio BETWEEN ? AND ?
+        """
+        params: list[object] = [inicio_mes, fin_mes]
+        if ambito_limpio:
+            sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
+            params.append(ambito_limpio)
+        for fila in conexion.execute(sql_ev, params).fetchall():
+            casilla = indicadores.setdefault(int(str(fila["fecha_inicio"])[8:10]), IndicadorDiaMes())
+            if bool(fila["es_festivo_regional"]):
+                casilla.tiene_festivo_regional = True
+            if bool(fila["completado"]):
+                continue
+            casilla.total_eventos += 1
+            tipo = str(fila["tipo_registro"] or "evento")
+            if tipo == "tarea":
+                casilla.total_tareas += 1
+            elif tipo == "fecha":
+                casilla.total_fechas += 1
+            else:
+                casilla.total_citas += 1
+
+    @staticmethod
+    def _acumular_indicadores_pendientes_mes(
+        conexion: object,
+        anio: int,
+        mes: int,
+        inicio_mes: str,
+        fin_mes: str,
+        hoy: date,
+        ambito_limpio: str | None,
+        indicadores: dict[int, IndicadorDiaMes],
+    ) -> None:
+        sql_pend = "SELECT fecha FROM movimientos WHERE fecha BETWEEN ? AND ? AND estado_pago = 'pendiente'"
+        params: list[object] = [inicio_mes, fin_mes]
+        if ambito_limpio:
+            sql_pend += " AND ambito = ?"
+            params.append(ambito_limpio)
+        for fila in conexion.execute(sql_pend, params).fetchall():
+            dia_num = int(str(fila["fecha"])[8:10])
+            casilla = indicadores.setdefault(dia_num, IndicadorDiaMes())
+            if date(anio, mes, dia_num) < hoy:
+                casilla.total_vencidos += 1
+            else:
+                casilla.total_pendientes += 1
+
+    def _acumular_indicadores_fijos_mes(
+        self,
+        conexion: object,
+        anio: int,
+        mes: int,
+        ultimo_dia: int,
+        hoy: date,
+        ambito_limpio: str | None,
+        ajustes_comp: dict[str, dict[str, object]],
+        indicadores: dict[int, IndicadorDiaMes],
+        claves_contadas: set[str],
+    ) -> None:
+        sql_fijos = """
+            SELECT c.id, c.dia_vencimiento, c.frecuencia_recurrencia, c.mes_recurrencia
+            FROM categorias c
+            WHERE c.dia_vencimiento IS NOT NULL
+               OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
+        """
+        params: list[object] = []
+        if ambito_limpio:
+            sql_fijos += " AND c.ambito = ?"
+            params.append(ambito_limpio)
+        for fila in conexion.execute(sql_fijos, params).fetchall():
+            frec_cat = str(fila["frecuencia_recurrencia"] or "")
+            for dia_num in range(1, ultimo_dia + 1):
+                fecha_eval = date(anio, mes, dia_num)
+                if not categoria_vence_en_fecha(frec_cat, fila["dia_vencimiento"], fila["mes_recurrencia"], fecha_eval):
+                    continue
+                fecha_txt = fecha_eval.isoformat()
+                clave_comp = f"pago_fijo:{int(fila['id'])}:{fecha_txt}"
+                if self._compromiso_oculto_por_ajuste(ajustes_comp, clave_comp, fecha_txt):
+                    continue
+                if self._categoria_pagada_en_rango(conexion, int(fila["id"]), frec_cat, fila["dia_vencimiento"], fecha_eval):
+                    continue
+                casilla = indicadores.setdefault(dia_num, IndicadorDiaMes())
+                if fecha_eval < hoy:
+                    casilla.total_vencidos += 1
+                else:
+                    casilla.total_pendientes += 1
+                claves_contadas.add(clave_comp)
+
+    def _acumular_indicadores_deudas_mes(
+        self,
+        conexion: object,
+        anio: int,
+        mes: int,
+        ultimo_dia: int,
+        hoy: date,
+        ambito_limpio: str | None,
+        ajustes_comp: dict[str, dict[str, object]],
+        indicadores: dict[int, IndicadorDiaMes],
+        claves_contadas: set[str],
+    ) -> None:
+        sql_deudas = "SELECT id, dia_corte, saldo_pendiente FROM deudas WHERE dia_corte IS NOT NULL"
+        params: list[object] = []
+        if ambito_limpio:
+            sql_deudas += " AND ambito = ?"
+            params.append(ambito_limpio)
+        for fila in conexion.execute(sql_deudas, params).fetchall():
+            if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
+                continue
+            dia_ajustado = min(max(int(fila["dia_corte"]), 1), ultimo_dia)
+            fecha_eval = date(anio, mes, dia_ajustado)
+            fecha_txt = fecha_eval.isoformat()
+            clave_comp = f"corte_deuda:{int(fila['id'])}:{fecha_txt}"
+            if self._compromiso_oculto_por_ajuste(ajustes_comp, clave_comp, fecha_txt):
+                continue
+            casilla = indicadores.setdefault(dia_ajustado, IndicadorDiaMes())
+            if fecha_eval < hoy:
+                casilla.total_vencidos += 1
+            else:
+                casilla.total_pendientes += 1
+            claves_contadas.add(clave_comp)
+
+    def _pospuesto_mes_es_vigente(
+        self,
+        conexion: object,
+        origen_aj: str,
+        id_ref: int,
+        fecha_ori_obj: date,
+        ambito_limpio: str | None,
+    ) -> bool:
+        if origen_aj == "pago_fijo":
+            fila_cat = conexion.execute(
+                "SELECT id, ambito, dia_vencimiento, frecuencia_recurrencia FROM categorias WHERE id = ?;",
+                (id_ref,),
+            ).fetchone()
+            if fila_cat is None or (ambito_limpio and str(fila_cat["ambito"]).strip().lower() != ambito_limpio):
+                return False
+            return not self._categoria_pagada_en_rango(
+                conexion, id_ref, str(fila_cat["frecuencia_recurrencia"] or ""), fila_cat["dia_vencimiento"], fecha_ori_obj
+            )
+        if origen_aj == "corte_deuda":
+            fila_deuda = conexion.execute(
+                "SELECT id, ambito, saldo_pendiente FROM deudas WHERE id = ?;",
+                (id_ref,),
+            ).fetchone()
+            if fila_deuda is None or (ambito_limpio and str(fila_deuda["ambito"]).strip().lower() != ambito_limpio):
+                return False
+            return convertir_a_decimal(fila_deuda["saldo_pendiente"]) > Decimal("0.00")
+        return False
+
+    def _acumular_indicadores_pospuestos_mes(
+        self,
+        conexion: object,
+        inicio_mes: str,
+        fin_mes: str,
+        hoy: date,
+        ambito_limpio: str | None,
+        ajustes_comp: dict[str, dict[str, object]],
+        indicadores: dict[int, IndicadorDiaMes],
+        claves_contadas: set[str],
+    ) -> None:
+        for clave_aj, datos_aj in sorted(ajustes_comp.items()):
+            if clave_aj in claves_contadas or str(datos_aj.get("estado") or "") != "pospuesto":
+                continue
+            nueva_aj = str(datos_aj.get("nueva_fecha") or "")
+            fecha_ori_txt = str(datos_aj.get("fecha_origen") or "")
+            if not nueva_aj or not fecha_ori_txt or nueva_aj == fecha_ori_txt or not (inicio_mes <= nueva_aj <= fin_mes):
+                continue
+            try:
+                id_ref_aj = int(datos_aj.get("id_referencia") or 0)
+                fecha_ori_obj = date.fromisoformat(fecha_ori_txt)
+                fecha_dest_obj = date.fromisoformat(nueva_aj)
+            except (TypeError, ValueError):
+                continue
+            if id_ref_aj <= 0:
+                continue
+            if not self._pospuesto_mes_es_vigente(
+                conexion, str(datos_aj.get("origen") or ""), id_ref_aj, fecha_ori_obj, ambito_limpio
+            ):
+                continue
+            casilla = indicadores.setdefault(fecha_dest_obj.day, IndicadorDiaMes())
+            if fecha_dest_obj < hoy:
+                casilla.total_vencidos += 1
+            else:
+                casilla.total_pendientes += 1
+            claves_contadas.add(clave_aj)
 
     def obtener_indicadores_mes(
         self,
@@ -749,211 +992,30 @@ class ServicioAgenda:
         mes: int,
         ambito: str | None = None,
     ) -> dict[int, IndicadorDiaMes]:
+        """Calcula indicadores diarios de agenda y vencimientos financieros para un mes."""
         ultimo_dia = calendar.monthrange(anio, mes)[1]
         inicio_mes = date(anio, mes, 1).isoformat()
         fin_mes = date(anio, mes, ultimo_dia).isoformat()
-        prefijo_mes = f"{anio:04d}-{mes:02d}"
         hoy = date.today()
         ambito_limpio = ambito.strip().lower() if ambito else None
         ajustes_comp = self._cargar_ajustes_compromisos()
-
         indicadores: dict[int, IndicadorDiaMes] = {}
         claves_contadas: set[str] = set()
 
-        def obtener_casilla(dia_num: int) -> IndicadorDiaMes:
-            return indicadores.setdefault(dia_num, IndicadorDiaMes())
-
         with self.gestor_bd.conectar() as conexion:
-            sql_ev = """
-                SELECT fecha_inicio, tipo_registro, completado, es_festivo_regional
-                FROM eventos_agenda
-                WHERE fecha_inicio BETWEEN ? AND ?
-            """
-            params_ev: list[object] = [inicio_mes, fin_mes]
-            if ambito_limpio:
-                sql_ev += " AND (ambito = ? OR es_festivo_regional = 1)"
-                params_ev.append(ambito_limpio)
-            for fila in conexion.execute(sql_ev, params_ev).fetchall():
-                dia_num = int(str(fila["fecha_inicio"])[8:10])
-                casilla = obtener_casilla(dia_num)
-                tipo = str(fila["tipo_registro"] or "evento")
-                es_festivo = bool(fila["es_festivo_regional"])
-                if es_festivo:
-                    casilla.tiene_festivo_regional = True
-                if not bool(fila["completado"]):
-                    casilla.total_eventos += 1
-                    if tipo == "tarea":
-                        casilla.total_tareas += 1
-                    elif tipo == "fecha":
-                        casilla.total_fechas += 1
-                    else:
-                        casilla.total_citas += 1
-
-            sql_pend = """
-                SELECT fecha
-                FROM movimientos
-                WHERE fecha BETWEEN ? AND ? AND estado_pago = 'pendiente'
-            """
-            params_pend: list[object] = [inicio_mes, fin_mes]
-            if ambito_limpio:
-                sql_pend += " AND ambito = ?"
-                params_pend.append(ambito_limpio)
-            for fila in conexion.execute(sql_pend, params_pend).fetchall():
-                dia_num = int(str(fila["fecha"])[8:10])
-                casilla = obtener_casilla(dia_num)
-                if date(anio, mes, dia_num) < hoy:
-                    casilla.total_vencidos += 1
-                else:
-                    casilla.total_pendientes += 1
-
-            sql_fijos = """
-                SELECT c.id, c.dia_vencimiento, c.frecuencia_recurrencia, c.mes_recurrencia
-                FROM categorias c
-                WHERE c.dia_vencimiento IS NOT NULL
-                   OR (c.frecuencia_recurrencia IS NOT NULL AND c.frecuencia_recurrencia != 'ninguna')
-            """
-            params_fijos: list[object] = []
-            if ambito_limpio:
-                sql_fijos += " AND c.ambito = ?"
-                params_fijos.append(ambito_limpio)
-            filas_fijos = conexion.execute(sql_fijos, params_fijos).fetchall()
-            for fila in filas_fijos:
-                frec_cat = str(fila["frecuencia_recurrencia"] or "")
-                dia_cat = fila["dia_vencimiento"]
-                mes_cat = fila["mes_recurrencia"]
-                for dia_num in range(1, ultimo_dia + 1):
-                    fecha_eval = date(anio, mes, dia_num)
-                    if not categoria_vence_en_fecha(frec_cat, dia_cat, mes_cat, fecha_eval):
-                        continue
-                    fecha_eval_txt = fecha_eval.isoformat()
-                    clave_comp = f"pago_fijo:{int(fila['id'])}:{fecha_eval_txt}"
-                    ajuste_comp = ajustes_comp.get(clave_comp)
-                    if ajuste_comp is not None:
-                        estado_aj = str(ajuste_comp.get("estado") or "")
-                        nueva_aj = str(ajuste_comp.get("nueva_fecha") or "")
-                        if estado_aj in ("completado", "eliminado") or (
-                            estado_aj == "pospuesto" and nueva_aj != fecha_eval_txt
-                        ):
-                            continue
-                    inicio_per, fin_per = rango_periodo_recurrencia(frec_cat, dia_cat, fecha_eval)
-                    pagado = conexion.execute(
-                        """
-                        SELECT 1 FROM movimientos
-                        WHERE id_categoria = ?
-                          AND estado_pago = 'pagado'
-                          AND fecha BETWEEN ? AND ?
-                        LIMIT 1;
-                        """,
-                        (int(fila["id"]), inicio_per, fin_per),
-                    ).fetchone()
-                    if pagado is not None:
-                        continue
-                    casilla = obtener_casilla(dia_num)
-                    if fecha_eval < hoy:
-                        casilla.total_vencidos += 1
-                    else:
-                        casilla.total_pendientes += 1
-                    claves_contadas.add(clave_comp)
-
-            sql_deudas = """
-                SELECT id, dia_corte, saldo_pendiente
-                FROM deudas
-                WHERE dia_corte IS NOT NULL
-            """
-            params_deudas: list[object] = []
-            if ambito_limpio:
-                sql_deudas += " AND ambito = ?"
-                params_deudas.append(ambito_limpio)
-            for fila in conexion.execute(sql_deudas, params_deudas).fetchall():
-                if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
-                    continue
-                dia_ajustado = min(max(int(fila["dia_corte"]), 1), ultimo_dia)
-                fecha_eval = date(anio, mes, dia_ajustado)
-                fecha_eval_txt = fecha_eval.isoformat()
-                clave_comp = f"corte_deuda:{int(fila['id'])}:{fecha_eval_txt}"
-                ajuste_comp = ajustes_comp.get(clave_comp)
-                if ajuste_comp is not None:
-                    estado_aj = str(ajuste_comp.get("estado") or "")
-                    nueva_aj = str(ajuste_comp.get("nueva_fecha") or "")
-                    if estado_aj in ("completado", "eliminado") or (
-                        estado_aj == "pospuesto" and nueva_aj != fecha_eval_txt
-                    ):
-                        continue
-                casilla = obtener_casilla(dia_ajustado)
-                if fecha_eval < hoy:
-                    casilla.total_vencidos += 1
-                else:
-                    casilla.total_pendientes += 1
-                claves_contadas.add(clave_comp)
-
-            # Incluir ocurrencias pospuestas cuya nueva fecha cae en este mes
-            for clave_aj, datos_aj in sorted(ajustes_comp.items()):
-                if clave_aj in claves_contadas:
-                    continue
-                if str(datos_aj.get("estado") or "") != "pospuesto":
-                    continue
-                nueva_aj = str(datos_aj.get("nueva_fecha") or "")
-                fecha_ori_txt = str(datos_aj.get("fecha_origen") or "")
-                if not nueva_aj or not fecha_ori_txt or nueva_aj == fecha_ori_txt:
-                    continue
-                if not (inicio_mes <= nueva_aj <= fin_mes):
-                    continue
-                origen_aj = str(datos_aj.get("origen") or "")
-                try:
-                    id_ref_aj = int(datos_aj.get("id_referencia") or 0)
-                    fecha_ori_obj = date.fromisoformat(fecha_ori_txt)
-                    fecha_dest_obj = date.fromisoformat(nueva_aj)
-                except (TypeError, ValueError):
-                    continue
-                if id_ref_aj <= 0:
-                    continue
-
-                if origen_aj == "pago_fijo":
-                    fila_cat = conexion.execute(
-                        "SELECT id, ambito, dia_vencimiento, frecuencia_recurrencia FROM categorias WHERE id = ?;",
-                        (id_ref_aj,),
-                    ).fetchone()
-                    if fila_cat is None:
-                        continue
-                    if ambito_limpio and str(fila_cat["ambito"]).strip().lower() != ambito_limpio:
-                        continue
-                    inicio_per, fin_per = rango_periodo_recurrencia(
-                        str(fila_cat["frecuencia_recurrencia"] or ""),
-                        fila_cat["dia_vencimiento"],
-                        fecha_ori_obj,
-                    )
-                    pagado = conexion.execute(
-                        """
-                        SELECT 1 FROM movimientos
-                        WHERE id_categoria = ?
-                          AND estado_pago = 'pagado'
-                          AND fecha BETWEEN ? AND ?
-                        LIMIT 1;
-                        """,
-                        (id_ref_aj, inicio_per, fin_per),
-                    ).fetchone()
-                    if pagado is not None:
-                        continue
-                elif origen_aj == "corte_deuda":
-                    fila_deuda = conexion.execute(
-                        "SELECT id, ambito, saldo_pendiente FROM deudas WHERE id = ?;",
-                        (id_ref_aj,),
-                    ).fetchone()
-                    if fila_deuda is None:
-                        continue
-                    if ambito_limpio and str(fila_deuda["ambito"]).strip().lower() != ambito_limpio:
-                        continue
-                    if convertir_a_decimal(fila_deuda["saldo_pendiente"]) <= Decimal("0.00"):
-                        continue
-                else:
-                    continue
-
-                casilla = obtener_casilla(fecha_dest_obj.day)
-                if fecha_dest_obj < hoy:
-                    casilla.total_vencidos += 1
-                else:
-                    casilla.total_pendientes += 1
-                claves_contadas.add(clave_aj)
+            self._acumular_indicadores_eventos_mes(conexion, inicio_mes, fin_mes, ambito_limpio, indicadores)
+            self._acumular_indicadores_pendientes_mes(
+                conexion, anio, mes, inicio_mes, fin_mes, hoy, ambito_limpio, indicadores
+            )
+            self._acumular_indicadores_fijos_mes(
+                conexion, anio, mes, ultimo_dia, hoy, ambito_limpio, ajustes_comp, indicadores, claves_contadas
+            )
+            self._acumular_indicadores_deudas_mes(
+                conexion, anio, mes, ultimo_dia, hoy, ambito_limpio, ajustes_comp, indicadores, claves_contadas
+            )
+            self._acumular_indicadores_pospuestos_mes(
+                conexion, inicio_mes, fin_mes, hoy, ambito_limpio, ajustes_comp, indicadores, claves_contadas
+            )
 
         return indicadores
 
@@ -961,7 +1023,7 @@ class ServicioAgenda:
         self,
         momento_actual: datetime | None = None,
     ) -> list[EventoAgenda]:
-        ahora = momento_actual or datetime.now()
+        ahora = momento_actual if momento_actual is not None else datetime.now(timezone.utc).astimezone()
         fecha_hoy = ahora.date().isoformat()
         por_notificar: list[EventoAgenda] = []
 
@@ -1041,7 +1103,7 @@ class ServicioAgenda:
     ) -> None:
         fecha_txt = _normalizar_texto_fecha(fecha)
         ambito_limpio = ambito.strip().lower() or "personal"
-        marca_tiempo = datetime.now().isoformat(timespec="seconds")
+        marca_tiempo = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         with self.gestor_bd.conectar() as conexion:
             conexion.execute(
                 """

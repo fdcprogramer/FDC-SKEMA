@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import shutil
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QDialog,
@@ -25,6 +26,8 @@ from fdc_skema.nucleo.base_datos import GestorBaseDatos
 from fdc_skema.nucleo.seguridad_boveda import InvalidTag, verificar_codigo_totp
 
 LONGITUD_MINIMA_CONTRASENA = 8
+MAXIMO_INTENTOS_2FA_SESION = 5
+UMBRAL_RETARDO_INTENTOS = 3
 
 
 class DialogoDesbloqueo(QDialog):
@@ -43,7 +46,12 @@ class DialogoDesbloqueo(QDialog):
         self.gestor_temas = gestor_temas
         self._pendiente_2fa = False
         self._intentos_fallidos = 0
+        self._intentos_2fa_sesion = 0
+        self._bloqueo_temporal_hasta = 0.0
         self._mostrando_contrasena = False
+        self._temporizador_retardo = QTimer(self)
+        self._temporizador_retardo.setSingleShot(True)
+        self._temporizador_retardo.timeout.connect(self._restaurar_tras_retardo)
 
         self.setObjectName("dialogoDesbloqueo")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -174,8 +182,55 @@ class DialogoDesbloqueo(QDialog):
             return False, f"No se pudo crear la bóveda cifrada: {error}"
         return True, "Bóveda cifrada creada y desbloqueada."
 
+    def esta_en_espera_seguridad(self) -> bool:
+        return time.monotonic() < self._bloqueo_temporal_hasta
+
+    def segundos_espera_restantes(self) -> int:
+        if not self.esta_en_espera_seguridad():
+            return 0
+        restante = self._bloqueo_temporal_hasta - time.monotonic()
+        return max(1, int(restante + 0.999))
+
+    def _calcular_segundos_retardo(self) -> int:
+        if self._intentos_fallidos < UMBRAL_RETARDO_INTENTOS:
+            return 0
+        if self._intentos_fallidos == 3:
+            return 2
+        if self._intentos_fallidos == 4:
+            return 5
+        return 10
+
+    def _aplicar_retardo_seguridad(self, segundos: int) -> None:
+        if segundos <= 0:
+            return
+        self._bloqueo_temporal_hasta = time.monotonic() + segundos
+        self.boton_confirmar.setEnabled(False)
+        self._temporizador_retardo.start(segundos * 1000)
+
+    def _restaurar_tras_retardo(self) -> None:
+        self._bloqueo_temporal_hasta = 0.0
+        self.boton_confirmar.setEnabled(True)
+
+    def _reiniciar_estado_2fa_por_bloqueo(self) -> None:
+        self.gestor_bd.bloquear_boveda()
+        self._pendiente_2fa = False
+        self._intentos_2fa_sesion = 0
+        self.campo_totp.clear()
+        self.campo_contrasena.clear()
+        self.etiqueta_totp.setVisible(False)
+        self.campo_totp.setVisible(False)
+        self.campo_contrasena.setEnabled(True)
+        self.boton_mostrar.setEnabled(True)
+        self.boton_confirmar.setText("Desbloquear")
+        self.campo_contrasena.setFocus()
+
     def intentar_desbloqueo(self, contrasena: str, codigo_totp: str = "") -> tuple[bool, str]:
         """Valida contraseña y 2FA de forma determinista; bloquea si falla el 2FA."""
+        if self.esta_en_espera_seguridad():
+            return (
+                False,
+                f"Demasiados intentos fallidos. Espera {self.segundos_espera_restantes()} s.",
+            )
         if not contrasena:
             return False, "Introduce la contraseña maestra."
         if not self.gestor_bd.tiene_boveda:
@@ -185,6 +240,8 @@ class DialogoDesbloqueo(QDialog):
             self.gestor_bd.desbloquear_boveda(contrasena)
         except (InvalidTag, ValueError):
             self._intentos_fallidos += 1
+            espera = self._calcular_segundos_retardo()
+            self._aplicar_retardo_seguridad(espera)
             return (
                 False,
                 f"Contraseña incorrecta o archivo de bóveda alterado (intento {self._intentos_fallidos}).",
@@ -196,6 +253,8 @@ class DialogoDesbloqueo(QDialog):
             secreto = self.gestor_bd.obtener_secreto_totp()
             if not codigo_totp.strip() or not verificar_codigo_totp(secreto, codigo_totp):
                 self._intentos_fallidos += 1
+                espera = self._calcular_segundos_retardo()
+                self._aplicar_retardo_seguridad(espera)
                 self.gestor_bd.bloquear_boveda()
                 return (
                     False,
@@ -203,6 +262,9 @@ class DialogoDesbloqueo(QDialog):
                 )
 
         self._pendiente_2fa = False
+        self._intentos_fallidos = 0
+        self._intentos_2fa_sesion = 0
+        self._bloqueo_temporal_hasta = 0.0
         return True, "Bóveda desbloqueada."
 
     def _procesar_envio(self) -> None:
@@ -219,20 +281,42 @@ class DialogoDesbloqueo(QDialog):
                 self._mostrar_error(mensaje)
             return
 
+        if self.esta_en_espera_seguridad():
+            self._mostrar_error(
+                f"Espera {self.segundos_espera_restantes()} s antes de volver a intentar."
+            )
+            return
+
         if self._pendiente_2fa:
             codigo = self.campo_totp.text().strip()
             secreto = self.gestor_bd.obtener_secreto_totp()
             if verificar_codigo_totp(secreto, codigo):
                 self._pendiente_2fa = False
+                self._intentos_fallidos = 0
+                self._intentos_2fa_sesion = 0
+                self._bloqueo_temporal_hasta = 0.0
                 self.campo_contrasena.clear()
                 self.campo_totp.clear()
                 self.accept()
                 return
             self._intentos_fallidos += 1
+            self._intentos_2fa_sesion += 1
+            espera = self._calcular_segundos_retardo()
+            if self._intentos_2fa_sesion >= MAXIMO_INTENTOS_2FA_SESION:
+                self._reiniciar_estado_2fa_por_bloqueo()
+                self._aplicar_retardo_seguridad(espera)
+                self._mostrar_error(
+                    f"Bóveda bloqueada por seguridad tras {MAXIMO_INTENTOS_2FA_SESION} códigos 2FA inválidos. "
+                    f"Vuelve a introducir tu contraseña maestra"
+                    + (f" en {espera} s." if espera > 0 else ".")
+                )
+                return
+            self._aplicar_retardo_seguridad(espera)
             self.campo_totp.clear()
             self.campo_totp.setFocus()
+            sufijo_espera = f" Espera {espera} s." if espera > 0 else ""
             self._mostrar_error(
-                f"Código 2FA inválido (intento {self._intentos_fallidos}). Vuelve a intentarlo."
+                f"Código 2FA inválido (intento {self._intentos_2fa_sesion}/{MAXIMO_INTENTOS_2FA_SESION}).{sufijo_espera}"
             )
             return
 
@@ -245,10 +329,13 @@ class DialogoDesbloqueo(QDialog):
             self.gestor_bd.desbloquear_boveda(contrasena)
         except (InvalidTag, ValueError):
             self._intentos_fallidos += 1
+            espera = self._calcular_segundos_retardo()
+            self._aplicar_retardo_seguridad(espera)
             self.campo_contrasena.clear()
             self.campo_contrasena.setFocus()
+            sufijo_espera = f" Espera {espera} s." if espera > 0 else ""
             self._mostrar_error(
-                f"Contraseña incorrecta (intento {self._intentos_fallidos})."
+                f"Contraseña incorrecta (intento {self._intentos_fallidos}).{sufijo_espera}"
             )
             return
         except OSError as error:
@@ -257,6 +344,7 @@ class DialogoDesbloqueo(QDialog):
 
         if self.gestor_bd.totp_habilitado():
             self._pendiente_2fa = True
+            self._intentos_2fa_sesion = 0
             self.campo_contrasena.setEnabled(False)
             self.boton_mostrar.setEnabled(False)
             self.etiqueta_totp.setVisible(True)
@@ -266,6 +354,9 @@ class DialogoDesbloqueo(QDialog):
             self._mostrar_info("Contraseña válida. Introduce tu código 2FA de 6 dígitos.")
             return
 
+        self._intentos_fallidos = 0
+        self._intentos_2fa_sesion = 0
+        self._bloqueo_temporal_hasta = 0.0
         self.campo_contrasena.clear()
         self.accept()
 
@@ -275,7 +366,7 @@ class DialogoDesbloqueo(QDialog):
             self.gestor_bd.bloquear_boveda()
         self._pendiente_2fa = False
 
-        marca_tiempo = datetime.now().strftime("%Y%m%d_%H%M%S")
+        marca_tiempo = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
         carpeta_respaldo = self.gestor_bd.ruta_boveda.parent / f"respaldo_boveda_{marca_tiempo}"
         carpeta_respaldo.mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -341,4 +432,9 @@ class DialogoDesbloqueo(QDialog):
         super().closeEvent(evento)
 
 
-__all__ = ["DialogoDesbloqueo", "LONGITUD_MINIMA_CONTRASENA"]
+__all__ = [
+    "DialogoDesbloqueo",
+    "LONGITUD_MINIMA_CONTRASENA",
+    "MAXIMO_INTENTOS_2FA_SESION",
+    "UMBRAL_RETARDO_INTENTOS",
+]

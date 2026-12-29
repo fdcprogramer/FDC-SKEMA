@@ -14,7 +14,7 @@ import hashlib
 import html
 import sqlite3
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -34,6 +34,20 @@ from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
 IDENTIFICADOR_PRODUCTO_ICS = "-//FDC Electronics Software//FDC-SKEMA//ES"
+PREFIJOS_FORMULA_CSV = ("=", "+", "-", "@", "\t", "\r")
+COLUMNAS_TEXTO_CSV_SANITIZABLES = frozenset(
+    {
+        "descripcion",
+        "categoria",
+        "cuenta_origen",
+        "cuenta_destino",
+        "contacto",
+        "articulo",
+        "etiqueta",
+        "medio_pago",
+        "referencia",
+    }
+)
 COLUMNAS_CSV_REQUERIDAS = ("fecha", "tipo", "monto")
 COLUMNAS_PLANTILLA_CSV_CUENTA = (
     "fecha",
@@ -608,6 +622,25 @@ class ServicioArchivos:
     def _valor_conciliado_csv(texto: str) -> bool:
         return str(texto or "").strip().lower() in ("1", "si", "sí", "true", "conciliado", "✓")
 
+    @staticmethod
+    def _sanitizar_celda_csv(valor: object) -> str:
+        texto = str(valor if valor is not None else "")
+        if not texto:
+            return ""
+        if texto[0] in PREFIJOS_FORMULA_CSV or texto.lstrip(" ").startswith(("=", "+", "-", "@")):
+            return f"'{texto}"
+        return texto
+
+    @staticmethod
+    def _deshacer_escape_celda_csv(valor: str) -> str:
+        texto = str(valor or "")
+        if len(texto) >= 2 and texto[0] == "'" and (
+            texto[1] in PREFIJOS_FORMULA_CSV
+            or texto[1:].lstrip(" ").startswith(("=", "+", "-", "@"))
+        ):
+            return texto[1:]
+        return texto
+
     # ------------------------------------------------------------------
     # Deduplicación SHA-256 para CSV
     # ------------------------------------------------------------------
@@ -766,20 +799,256 @@ class ServicioArchivos:
                         linea["tipo"],
                         formatear_texto_moneda(linea["monto_original"]),
                         linea["codigo_moneda_original"] or codigo_cta,
-                        linea["descripcion"] or linea["detalle_movimiento"],
-                        linea["categoria_nombre"],
-                        linea["referencia"],
-                        linea["medio_pago"],
+                        self._sanitizar_celda_csv(linea["descripcion"] or linea["detalle_movimiento"]),
+                        self._sanitizar_celda_csv(linea["categoria_nombre"]),
+                        self._sanitizar_celda_csv(linea["referencia"]),
+                        self._sanitizar_celda_csv(linea["medio_pago"]),
                         linea["estado_pago"],
                         "si" if linea["conciliado"] else "no",
                         formatear_texto_moneda(linea["entrada"]),
                         formatear_texto_moneda(linea["salida"]),
                         formatear_texto_moneda(linea["saldo_corrido"]),
-                        linea["cuenta_origen_nombre"],
-                        linea["cuenta_destino_nombre"],
+                        self._sanitizar_celda_csv(linea["cuenta_origen_nombre"]),
+                        self._sanitizar_celda_csv(linea["cuenta_destino_nombre"]),
                     ]
                 )
         return len(estado["lineas"])
+
+    @staticmethod
+    def _validar_encabezados_csv(
+        encabezados: dict[str, str],
+        forzar_cuenta_destino: bool,
+    ) -> None:
+        """Verifica que existan las columnas mínimas requeridas en el archivo CSV."""
+        if forzar_cuenta_destino:
+            tiene_fecha = "fecha" in encabezados
+            tiene_monto = "monto" in encabezados or (
+                ("entrada" in encabezados or "ingreso" in encabezados)
+                and ("salida" in encabezados or "egreso" in encabezados)
+            )
+            if not tiene_fecha or not tiene_monto:
+                raise ValueError(
+                    "El extracto CSV debe incluir 'fecha' y 'monto' (o columnas entrada/salida)."
+                )
+            return
+        faltantes = [col for col in COLUMNAS_CSV_REQUERIDAS if col not in encabezados]
+        if faltantes:
+            raise ValueError("Faltan columnas obligatorias en el CSV: " + ", ".join(faltantes))
+
+    def _extraer_tipo_y_monto_fila_csv(
+        self,
+        datos: dict[str, str],
+        forzar_cuenta_destino: bool,
+    ) -> tuple[str, Decimal]:
+        """Normaliza el tipo contable y el monto Decimal positivo de una fila CSV."""
+        if datos.get("monto"):
+            monto_crudo = convertir_a_decimal(datos.get("monto"))
+            tipo_bruto = datos.get("tipo", "")
+            if not tipo_bruto and forzar_cuenta_destino:
+                tipo = "gasto" if monto_crudo < Decimal("0.00") else "ingreso"
+                monto = abs(monto_crudo)
+            else:
+                tipo = self._normalizar_tipo_csv(tipo_bruto)
+                monto = (
+                    abs(monto_crudo)
+                    if (forzar_cuenta_destino and tipo in ("ingreso", "gasto"))
+                    else monto_crudo
+                )
+        elif forzar_cuenta_destino:
+            ent_val = convertir_a_decimal(datos.get("entrada") or datos.get("ingreso") or "0")
+            sal_val = convertir_a_decimal(datos.get("salida") or datos.get("egreso") or "0")
+            if ent_val > Decimal("0.00"):
+                tipo, monto = "ingreso", ent_val
+            elif sal_val > Decimal("0.00"):
+                tipo, monto = "gasto", sal_val
+            else:
+                raise ValueError("La fila no tiene monto en entrada ni salida.")
+        else:
+            tipo = self._normalizar_tipo_csv(datos.get("tipo", ""))
+            monto = convertir_a_decimal(datos.get("monto") or "0.00")
+
+        if monto <= Decimal("0.00"):
+            raise ValueError("El monto debe ser mayor que cero.")
+        return tipo, monto
+
+    @staticmethod
+    def _resolver_cuentas_fila_csv(
+        datos: dict[str, str],
+        tipo: str,
+        mapa_cuentas: dict[str, int],
+        id_cuenta_por_defecto: int | None,
+        forzar_cuenta_destino: bool,
+    ) -> tuple[str, int, int | None]:
+        """Resuelve cuenta origen y destino (en transferencias) para una fila CSV."""
+        nombre_cuenta = datos.get("cuenta_origen", "")
+        if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
+            id_cuenta = int(id_cuenta_por_defecto)
+        elif nombre_cuenta:
+            id_cuenta = mapa_cuentas.get(nombre_cuenta.lower())
+            if id_cuenta is None:
+                raise ValueError(f"cuenta de origen «{nombre_cuenta}» no encontrada.")
+        elif id_cuenta_por_defecto is not None:
+            id_cuenta = int(id_cuenta_por_defecto)
+        else:
+            raise ValueError("Falta la cuenta de origen.")
+
+        if tipo != "transferencia":
+            return tipo, id_cuenta, None
+
+        nombre_destino = datos.get("cuenta_destino", "")
+        if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
+            id_dest_map = mapa_cuentas.get(nombre_destino.lower()) if nombre_destino else None
+            id_orig_map = mapa_cuentas.get(nombre_cuenta.lower()) if nombre_cuenta else None
+            if id_dest_map == int(id_cuenta_por_defecto) and id_orig_map is not None:
+                return tipo, id_orig_map, int(id_cuenta_por_defecto)
+            if id_dest_map is not None and id_dest_map != id_cuenta:
+                return tipo, id_cuenta, id_dest_map
+            return "gasto", id_cuenta, None
+
+        if not nombre_destino:
+            raise ValueError("Una transferencia requiere cuenta de destino.")
+        id_cuenta_destino = mapa_cuentas.get(nombre_destino.lower())
+        if id_cuenta_destino is None:
+            raise ValueError(f"cuenta de destino «{nombre_destino}» no encontrada.")
+        return tipo, id_cuenta, id_cuenta_destino
+
+    def _resolver_categoria_fila_csv(
+        self,
+        nombre_categoria: str,
+        tipo: str,
+        ambito: str,
+        codigo_moneda: str,
+        mapa_categorias: dict[str, int],
+        mapa_categorias_ambito: dict[tuple[str, str, str], int],
+        crear_categorias_faltantes: bool,
+    ) -> int | None:
+        """Busca o crea (si está habilitado) la categoría indicada en una fila CSV."""
+        if not nombre_categoria:
+            return None
+        flujo_cat = tipo if tipo in ("ingreso", "gasto", "transferencia") else "gasto"
+        clave_cat = nombre_categoria.lower()
+        id_categoria = mapa_categorias_ambito.get(
+            (clave_cat, ambito, flujo_cat)
+        ) or mapa_categorias.get(clave_cat)
+        if id_categoria is not None:
+            return id_categoria
+        if not crear_categorias_faltantes:
+            raise ValueError(f"categoría «{nombre_categoria}» no encontrada.")
+        id_nueva = self.servicio_finanzas.agregar_categoria(
+            nombre=nombre_categoria,
+            flujo=flujo_cat,
+            ambito=ambito,
+            codigo_moneda=codigo_moneda,
+        )
+        mapa_categorias[clave_cat] = id_nueva
+        mapa_categorias_ambito[(clave_cat, ambito, flujo_cat)] = id_nueva
+        return id_nueva
+
+    @staticmethod
+    def _resolver_referencias_fila_csv(
+        datos: dict[str, str],
+        mapa_contactos: dict[str, int],
+        mapa_inventario: dict[str, int],
+    ) -> tuple[int | None, int | None]:
+        """Resuelve contacto y artículo de inventario opcionales desde la fila CSV."""
+        id_contacto = None
+        nombre_contacto = datos.get("contacto", "")
+        if nombre_contacto:
+            id_contacto = mapa_contactos.get(nombre_contacto.lower())
+            if id_contacto is None:
+                raise ValueError(f"contacto «{nombre_contacto}» no encontrado.")
+
+        id_articulo = None
+        nombre_articulo = datos.get("articulo", "")
+        if nombre_articulo:
+            id_articulo = mapa_inventario.get(nombre_articulo.lower())
+            if id_articulo is None:
+                raise ValueError(f"artículo «{nombre_articulo}» no encontrado.")
+        return id_contacto, id_articulo
+
+    def _importar_fila_csv(
+        self,
+        datos: dict[str, str],
+        contexto: dict[str, object],
+    ) -> bool:
+        """Procesa e inserta una fila CSV validada; devuelve False si ya existe duplicado."""
+        forzar_cta = bool(contexto["forzar_cuenta_destino"])
+        fecha = self._normalizar_fecha_csv(datos.get("fecha", ""))
+        tipo, monto = self._extraer_tipo_y_monto_fila_csv(datos, forzar_cta)
+        tipo, id_cuenta, id_cuenta_destino = self._resolver_cuentas_fila_csv(
+            datos,
+            tipo,
+            contexto["mapa_cuentas"],
+            contexto["id_cuenta_por_defecto"],
+            forzar_cta,
+        )
+
+        moneda_por_cuenta = contexto["moneda_por_cuenta"]
+        ambito_por_cuenta = contexto["ambito_por_cuenta"]
+        codigo_moneda = (
+            datos.get("codigo_moneda", "").upper()
+            or moneda_por_cuenta.get(id_cuenta, "")
+            or str(contexto["moneda_principal"])
+        )
+        descripcion = datos.get("descripcion", "")
+        estado_pago = datos.get("estado_pago", "").lower() or "pagado"
+        ambito_def = ambito_por_cuenta.get(id_cuenta, "personal") if forzar_cta else "personal"
+        ambito = datos.get("ambito", "").lower() or ambito_def
+        cantidad = convertir_a_decimal(datos.get("cantidad") or "1.00")
+        porcentaje_impuesto = convertir_a_decimal(datos.get("porcentaje_impuesto") or "0.00")
+        porcentaje_descuento = convertir_a_decimal(datos.get("porcentaje_descuento") or "0.00")
+        tasa_cambio = convertir_tasa_decimal(datos.get("tasa_cambio") or "1.00")
+        if tasa_cambio <= Decimal("0.000000"):
+            tasa_cambio = Decimal("1.000000")
+
+        id_categoria = self._resolver_categoria_fila_csv(
+            datos.get("categoria", ""),
+            tipo,
+            ambito,
+            codigo_moneda,
+            contexto["mapa_categorias"],
+            contexto["mapa_categorias_ambito"],
+            bool(contexto["crear_categorias_faltantes"]),
+        )
+        id_contacto, id_articulo = self._resolver_referencias_fila_csv(
+            datos,
+            contexto["mapa_contactos"],
+            contexto["mapa_inventario"],
+        )
+
+        huella = self._calcular_huella(fecha, tipo, monto, codigo_moneda, descripcion)
+        if self._existe_huella(huella) or self._existe_movimiento_equivalente(
+            fecha, tipo, formatear_texto_moneda(monto), codigo_moneda, descripcion
+        ):
+            return False
+
+        id_mov = self.servicio_finanzas.agregar_movimiento(
+            fecha=fecha,
+            tipo=tipo,
+            id_cuenta_origen=id_cuenta,
+            id_cuenta_destino=id_cuenta_destino,
+            monto=monto,
+            ambito=ambito,
+            estado_pago=estado_pago,
+            id_categoria=id_categoria,
+            id_contacto=id_contacto,
+            id_articulo_inventario=id_articulo,
+            cantidad=cantidad,
+            porcentaje_impuesto=porcentaje_impuesto,
+            codigo_moneda=codigo_moneda,
+            tasa_cambio=tasa_cambio,
+            descripcion=descripcion,
+            etiqueta=datos.get("etiqueta", ""),
+            huella_importacion=huella,
+            fecha_pago=datos.get("fecha_pago", ""),
+            monto_abonado=datos.get("monto_abonado") or None,
+            porcentaje_descuento=porcentaje_descuento,
+            medio_pago=datos.get("medio_pago", ""),
+            referencia=datos.get("referencia", ""),
+        )
+        if self._valor_conciliado_csv(datos.get("conciliado", "")):
+            self.servicio_finanzas.cambiar_conciliacion_movimiento(id_mov, True)
+        return True
 
     def importar_movimientos_desde_csv(
         self,
@@ -788,27 +1057,35 @@ class ServicioArchivos:
         forzar_cuenta_destino: bool = False,
         crear_categorias_faltantes: bool = False,
     ) -> dict[str, object]:
+        """Importa movimientos desde CSV con deduplicación SHA-256 y sanitización inversa."""
         ruta_csv = Path(ruta)
         if not ruta_csv.exists():
             raise FileNotFoundError(f"No existe el archivo CSV: {ruta_csv}")
 
         mapa_cuentas, moneda_por_cuenta = self._mapa_cuentas()
-        ambito_por_cuenta = {
-            int(fila["id"]): str(fila["ambito"]).strip().lower()
-            for fila in self.servicio_finanzas.listar_cuentas(solo_activas=False)
+        contexto: dict[str, object] = {
+            "mapa_cuentas": mapa_cuentas,
+            "moneda_por_cuenta": moneda_por_cuenta,
+            "ambito_por_cuenta": {
+                int(f["id"]): str(f["ambito"]).strip().lower()
+                for f in self.servicio_finanzas.listar_cuentas(solo_activas=False)
+            },
+            "mapa_categorias_ambito": {
+                (
+                    str(f["nombre"]).strip().lower(),
+                    str(f["ambito"]).strip().lower(),
+                    str(f["flujo"]).strip().lower(),
+                ): int(f["id"])
+                for f in self.servicio_finanzas.listar_categorias()
+            },
+            "mapa_categorias": self._mapa_categorias(),
+            "mapa_contactos": self._mapa_contactos(),
+            "mapa_inventario": self._mapa_inventario(),
+            "moneda_principal": str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]),
+            "id_cuenta_por_defecto": id_cuenta_por_defecto,
+            "forzar_cuenta_destino": forzar_cuenta_destino,
+            "crear_categorias_faltantes": crear_categorias_faltantes,
         }
-        mapa_categorias_ambito: dict[tuple[str, str, str], int] = {
-            (
-                str(fila["nombre"]).strip().lower(),
-                str(fila["ambito"]).strip().lower(),
-                str(fila["flujo"]).strip().lower(),
-            ): int(fila["id"])
-            for fila in self.servicio_finanzas.listar_categorias()
-        }
-        mapa_categorias = self._mapa_categorias()
-        mapa_contactos = self._mapa_contactos()
-        mapa_inventario = self._mapa_inventario()
-        moneda_principal = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"])
 
         importados = 0
         duplicados = 0
@@ -829,197 +1106,22 @@ class ServicioArchivos:
                 str(clave).strip().lower().lstrip("\ufeff"): str(clave)
                 for clave in lector.fieldnames
             }
-            if forzar_cuenta_destino:
-                tiene_fecha = "fecha" in encabezados
-                tiene_monto = "monto" in encabezados or (
-                    ("entrada" in encabezados or "ingreso" in encabezados)
-                    and ("salida" in encabezados or "egreso" in encabezados)
-                )
-                if not tiene_fecha or not tiene_monto:
-                    raise ValueError(
-                        "El extracto CSV debe incluir 'fecha' y 'monto' (o columnas entrada/salida)."
-                    )
-            else:
-                faltantes = [
-                    columna for columna in COLUMNAS_CSV_REQUERIDAS if columna not in encabezados
-                ]
-                if faltantes:
-                    raise ValueError(
-                        "Faltan columnas obligatorias en el CSV: " + ", ".join(faltantes)
-                    )
+            self._validar_encabezados_csv(encabezados, forzar_cuenta_destino)
 
             for numero_fila, fila in enumerate(lector, start=2):
                 datos = {
-                    columna: str(fila.get(clave_real, "") or "").strip()
+                    columna: (
+                        self._deshacer_escape_celda_csv(str(fila.get(clave_real, "") or "").strip())
+                        if columna in COLUMNAS_TEXTO_CSV_SANITIZABLES
+                        else str(fila.get(clave_real, "") or "").strip()
+                    )
                     for columna, clave_real in encabezados.items()
                 }
-
                 try:
-                    fecha = self._normalizar_fecha_csv(datos.get("fecha", ""))
-                    if "monto" in datos and datos.get("monto"):
-                        monto_crudo = convertir_a_decimal(datos.get("monto"))
-                        tipo_bruto = datos.get("tipo", "")
-                        if not tipo_bruto and forzar_cuenta_destino:
-                            tipo = "gasto" if monto_crudo < Decimal("0.00") else "ingreso"
-                            monto = abs(monto_crudo)
-                        else:
-                            tipo = self._normalizar_tipo_csv(tipo_bruto)
-                            monto = abs(monto_crudo) if (forzar_cuenta_destino and tipo in ("ingreso", "gasto")) else monto_crudo
-                    elif forzar_cuenta_destino:
-                        ent_txt = datos.get("entrada") or datos.get("ingreso") or "0"
-                        sal_txt = datos.get("salida") or datos.get("egreso") or "0"
-                        ent_val = convertir_a_decimal(ent_txt)
-                        sal_val = convertir_a_decimal(sal_txt)
-                        if ent_val > Decimal("0.00"):
-                            tipo = "ingreso"
-                            monto = ent_val
-                        elif sal_val > Decimal("0.00"):
-                            tipo = "gasto"
-                            monto = sal_val
-                        else:
-                            raise ValueError("La fila no tiene monto en entrada ni salida.")
+                    if self._importar_fila_csv(datos, contexto):
+                        importados += 1
                     else:
-                        tipo = self._normalizar_tipo_csv(datos.get("tipo", ""))
-                        monto = convertir_a_decimal(datos.get("monto") or "0.00")
-
-                    if monto <= Decimal("0.00"):
-                        raise ValueError("El monto debe ser mayor que cero.")
-
-                    nombre_cuenta = datos.get("cuenta_origen", "")
-                    if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
-                        id_cuenta = int(id_cuenta_por_defecto)
-                    elif nombre_cuenta:
-                        id_cuenta = mapa_cuentas.get(nombre_cuenta.lower())
-                        if id_cuenta is None:
-                            raise ValueError(
-                                f"cuenta de origen «{nombre_cuenta}» no encontrada."
-                            )
-                    elif id_cuenta_por_defecto is not None:
-                        id_cuenta = int(id_cuenta_por_defecto)
-                    else:
-                        raise ValueError("Falta la cuenta de origen.")
-
-                    codigo_moneda = (
-                        datos.get("codigo_moneda", "").upper()
-                        or moneda_por_cuenta.get(id_cuenta, "")
-                        or moneda_principal
-                    )
-                    descripcion = datos.get("descripcion", "")
-                    estado_pago = datos.get("estado_pago", "").lower() or "pagado"
-                    ambito_def = ambito_por_cuenta.get(id_cuenta, "personal") if forzar_cuenta_destino else "personal"
-                    ambito = datos.get("ambito", "").lower() or ambito_def
-                    cantidad = convertir_a_decimal(datos.get("cantidad") or "1.00")
-                    porcentaje_impuesto = convertir_a_decimal(
-                        datos.get("porcentaje_impuesto") or "0.00"
-                    )
-                    porcentaje_descuento = convertir_a_decimal(
-                        datos.get("porcentaje_descuento") or "0.00"
-                    )
-                    tasa_cambio = convertir_tasa_decimal(datos.get("tasa_cambio") or "1.00")
-                    if tasa_cambio <= Decimal("0.000000"):
-                        tasa_cambio = Decimal("1.000000")
-
-                    id_cuenta_destino = None
-                    if tipo == "transferencia":
-                        nombre_destino = datos.get("cuenta_destino", "")
-                        if forzar_cuenta_destino and id_cuenta_por_defecto is not None:
-                            id_dest_map = mapa_cuentas.get(nombre_destino.lower()) if nombre_destino else None
-                            id_orig_map = mapa_cuentas.get(nombre_cuenta.lower()) if nombre_cuenta else None
-                            if id_dest_map == int(id_cuenta_por_defecto) and id_orig_map is not None:
-                                id_cuenta = id_orig_map
-                                id_cuenta_destino = int(id_cuenta_por_defecto)
-                            elif id_dest_map is not None and id_dest_map != id_cuenta:
-                                id_cuenta_destino = id_dest_map
-                            else:
-                                tipo = "gasto"
-                                id_cuenta_destino = None
-                        else:
-                            if not nombre_destino:
-                                raise ValueError("Una transferencia requiere cuenta de destino.")
-                            id_cuenta_destino = mapa_cuentas.get(nombre_destino.lower())
-                            if id_cuenta_destino is None:
-                                raise ValueError(
-                                    f"cuenta de destino «{nombre_destino}» no encontrada."
-                                )
-
-                    id_categoria = None
-                    nombre_categoria = datos.get("categoria", "")
-                    if nombre_categoria:
-                        flujo_cat = tipo if tipo in ("ingreso", "gasto", "transferencia") else "gasto"
-                        id_categoria = mapa_categorias_ambito.get(
-                            (nombre_categoria.lower(), ambito, flujo_cat)
-                        ) or mapa_categorias.get(nombre_categoria.lower())
-                        if id_categoria is None and crear_categorias_faltantes:
-                            id_categoria = self.servicio_finanzas.agregar_categoria(
-                                nombre=nombre_categoria,
-                                flujo=flujo_cat,
-                                ambito=ambito,
-                                codigo_moneda=codigo_moneda,
-                            )
-                            mapa_categorias[nombre_categoria.lower()] = id_categoria
-                            mapa_categorias_ambito[
-                                (nombre_categoria.lower(), ambito, flujo_cat)
-                            ] = id_categoria
-                        elif id_categoria is None:
-                            raise ValueError(
-                                f"categoría «{nombre_categoria}» no encontrada."
-                            )
-
-                    id_contacto = None
-                    nombre_contacto = datos.get("contacto", "")
-                    if nombre_contacto:
-                        id_contacto = mapa_contactos.get(nombre_contacto.lower())
-                        if id_contacto is None:
-                            raise ValueError(
-                                f"contacto «{nombre_contacto}» no encontrado."
-                            )
-
-                    id_articulo = None
-                    nombre_articulo = datos.get("articulo", "")
-                    if nombre_articulo:
-                        id_articulo = mapa_inventario.get(nombre_articulo.lower())
-                        if id_articulo is None:
-                            raise ValueError(
-                                f"artículo «{nombre_articulo}» no encontrado."
-                            )
-
-                    huella = self._calcular_huella(
-                        fecha, tipo, monto, codigo_moneda, descripcion
-                    )
-                    monto_texto = formatear_texto_moneda(monto)
-                    if self._existe_huella(huella) or self._existe_movimiento_equivalente(
-                        fecha, tipo, monto_texto, codigo_moneda, descripcion
-                    ):
                         duplicados += 1
-                        continue
-
-                    id_mov = self.servicio_finanzas.agregar_movimiento(
-                        fecha=fecha,
-                        tipo=tipo,
-                        id_cuenta_origen=id_cuenta,
-                        id_cuenta_destino=id_cuenta_destino,
-                        monto=monto,
-                        ambito=ambito,
-                        estado_pago=estado_pago,
-                        id_categoria=id_categoria,
-                        id_contacto=id_contacto,
-                        id_articulo_inventario=id_articulo,
-                        cantidad=cantidad,
-                        porcentaje_impuesto=porcentaje_impuesto,
-                        codigo_moneda=codigo_moneda,
-                        tasa_cambio=tasa_cambio,
-                        descripcion=descripcion,
-                        etiqueta=datos.get("etiqueta", ""),
-                        huella_importacion=huella,
-                        fecha_pago=datos.get("fecha_pago", ""),
-                        monto_abonado=datos.get("monto_abonado") or None,
-                        porcentaje_descuento=porcentaje_descuento,
-                        medio_pago=datos.get("medio_pago", ""),
-                        referencia=datos.get("referencia", ""),
-                    )
-                    if self._valor_conciliado_csv(datos.get("conciliado", "")):
-                        self.servicio_finanzas.cambiar_conciliacion_movimiento(id_mov, True)
-                    importados += 1
                 except (ValueError, sqlite3.Error) as error:
                     omitidos += 1
                     errores.append(f"Fila {numero_fila}: {error}")
@@ -1049,23 +1151,23 @@ class ServicioArchivos:
                         fila["tipo"],
                         fila["monto"],
                         fila["codigo_moneda"],
-                        fila["descripcion"] or "",
+                        self._sanitizar_celda_csv(fila["descripcion"] or ""),
                         fila["estado_pago"],
                         fila["ambito"],
-                        fila["categoria_nombre"] or "",
-                        fila["cuenta_origen_nombre"] or "",
-                        fila["cuenta_destino_nombre"] or "",
-                        fila["contacto_nombre"] or "",
-                        fila["articulo_nombre"] or "",
+                        self._sanitizar_celda_csv(fila["categoria_nombre"] or ""),
+                        self._sanitizar_celda_csv(fila["cuenta_origen_nombre"] or ""),
+                        self._sanitizar_celda_csv(fila["cuenta_destino_nombre"] or ""),
+                        self._sanitizar_celda_csv(fila["contacto_nombre"] or ""),
+                        self._sanitizar_celda_csv(fila["articulo_nombre"] or ""),
                         fila["cantidad"],
                         fila["porcentaje_impuesto"],
                         fila["tasa_cambio"],
-                        fila["etiqueta"] or "",
+                        self._sanitizar_celda_csv(fila["etiqueta"] or ""),
                         fila["fecha_pago"] or "",
                         fila["monto_abonado"] or "0.00",
                         fila["porcentaje_descuento"] or "0.00",
-                        fila["medio_pago"] or "",
-                        fila["referencia"] or "",
+                        self._sanitizar_celda_csv(fila["medio_pago"] or ""),
+                        self._sanitizar_celda_csv(fila["referencia"] or ""),
                     ]
                 )
         return len(filas)
@@ -1186,7 +1288,7 @@ class ServicioArchivos:
                     lineas.append(f"DTSTART:{dt_inicio}")
                     lineas.append(f"DTEND:{dt_fin}")
 
-                lineas.append("DTSTAMP:" + datetime.now().strftime("%Y%m%dT%H%M%S"))
+                lineas.append("DTSTAMP:" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
                 lineas.append("SUMMARY:" + self._escapar_texto_ics(str(fila["titulo"])))
                 notas = str(fila["notas"] or "")
                 if notas:

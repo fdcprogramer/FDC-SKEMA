@@ -6,24 +6,21 @@ import os
 import shutil
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QTimer, Qt
-from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtCore import QEvent, QObject, QRectF, QRunnable, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QApplication
 
-from fdc_skema.interfaz.dialogo_configuracion import DialogoConfiguracion
+from fdc_skema.controlador_aplicacion import ControladorAplicacion
 from fdc_skema.interfaz.dialogo_desbloqueo import DialogoDesbloqueo
 from fdc_skema.interfaz.temas import GestorTemas
 from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
-from fdc_skema.interfaz.ventana_espacio_trabajo import VentanaEspacioTrabajo
 from fdc_skema.interfaz.vistas._ayudantes import establecer_decimales_monto_ui
-from fdc_skema.interfaz.widget_calendario import WidgetCalendarioEscritorio
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
-    ErrorBovedaBloqueada,
     GestorBaseDatos,
     SEIS_DECIMALES,
     convertir_tasa_decimal,
@@ -46,10 +43,19 @@ from fdc_skema.nucleo.rutas_sistema import (
     obtener_ruta_desktop,
 )
 from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
-from fdc_skema.nucleo.servicio_agenda import ServicioAgenda
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.1.7"
+VERSION_APLICACION = "0.1.8"
+
+MAPA_BANDERAS_IPC: tuple[tuple[str, str], ...] = (
+    ("--alternar-agenda", COMANDO_ALTERNAR_AGENDA),
+    ("--traer-frente", COMANDO_TRAER_FRENTE),
+    ("--enviar-fondo", COMANDO_ENVIAR_FONDO),
+    ("--plegar-agenda", COMANDO_PLEGAR_AGENDA),
+    ("--bloquear-boveda", COMANDO_BLOQUEAR_BOVEDA),
+    ("--abrir-personal", COMANDO_ABRIR_PERSONAL),
+    ("--abrir-negocio", COMANDO_ABRIR_NEGOCIO),
+)
 
 INTERVALOS_TASAS_MS: dict[str, int] = {
     "15_min": 15 * 60 * 1000,
@@ -57,6 +63,76 @@ INTERVALOS_TASAS_MS: dict[str, int] = {
     "6_horas": 6 * 60 * 60 * 1000,
     "24_horas": 24 * 60 * 60 * 1000,
 }
+
+
+class _SenalesSincronizacionTasas(QObject):
+    """Señales Qt emitidas al concluir la consulta HTTP en segundo plano."""
+
+    finalizado = Signal(object)
+
+
+class _TareaSincronizacionTasas(QRunnable):
+    """Ejecuta la consulta HTTP de tasas en QThreadPool sin bloquear la interfaz Qt."""
+
+    def __init__(
+        self,
+        compuerta: object,
+        id_portal: str,
+        url_fiat: str,
+        id_portal_cripto: str,
+        url_cripto: str,
+        urls_prueba: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__()
+        self._compuerta = compuerta
+        self._id_portal = id_portal
+        self._url_fiat = url_fiat
+        self._id_portal_cripto = id_portal_cripto
+        self._url_cripto = url_cripto
+        self._urls_prueba = urls_prueba
+        self.senales = _SenalesSincronizacionTasas()
+
+    def run(self) -> None:
+        tasas_usd: dict[str, Decimal] = {}
+        try:
+            tasas_usd = self._compuerta.obtener_tasas_portal(
+                self._id_portal,
+                url_personalizada=self._url_fiat,
+                codigo_moneda_base="USD",
+                id_portal_cripto=self._id_portal_cripto,
+                url_cripto_personalizada=self._url_cripto,
+                urls_prueba=self._urls_prueba,
+            )
+        except (ErrorRedBloqueada, ValueError, OSError):
+            tasas_usd = {}
+        self.senales.finalizado.emit(tasas_usd)
+
+
+def aplicar_tasas_sincronizadas_en_memoria(
+    tasas_usd: dict[str, Decimal],
+    gestor_ajustes: GestorAjustes,
+    gestor_bd: GestorBaseDatos,
+) -> int:
+    """Aplica tasas recibidas desde el hilo trabajador en el hilo principal de Qt."""
+    if not tasas_usd or (gestor_bd.tiene_boveda and not gestor_bd.boveda_desbloqueada):
+        return 0
+    gestor_ajustes.cache_tasas_mundiales = {
+        cod: formatear_tasa_moneda(val) for cod, val in tasas_usd.items()
+    }
+    gestor_ajustes.fecha_actualizacion_tasas = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    servicio = ServicioFinanzas(gestor_bd)
+    principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
+    tasa_base = convertir_tasa_decimal(tasas_usd.get(principal, Decimal("1.000000")))
+    if principal != "USD" and tasa_base > Decimal("0.000000"):
+        tasas_relativas = {
+            cod: (val / tasa_base).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
+            for cod, val in tasas_usd.items()
+            if val > Decimal("0.000000")
+        }
+        tasas_relativas[principal] = Decimal("1.000000")
+    else:
+        tasas_relativas = tasas_usd
+    return servicio.actualizar_tasas_monedas(tasas_relativas, tasas_relativas_a_principal=True)
 
 
 class _FiltroInactividad(QObject):
@@ -273,44 +349,24 @@ def _imprimir_ayuda_cli() -> None:
     )
 
 
-def main() -> None:
-    if any(flag in sys.argv[1:] for flag in ("--version", "-v")):
+def _procesar_banderas_cli(argumentos: list[str]) -> bool:
+    """Atiende banderas CLI informativas o comandos IPC hacia una instancia activa."""
+    if any(bandera in argumentos for bandera in ("--version", "-v")):
         print(f"FDC-SKEMA {VERSION_APLICACION} — FDC Electronics Software (GNU GPLv3)")
-        return
-    if any(flag in sys.argv[1:] for flag in ("--ayuda", "--help", "-h")):
+        return True
+    if any(bandera in argumentos for bandera in ("--ayuda", "--help", "-h")):
         _imprimir_ayuda_cli()
-        return
+        return True
+    for bandera, comando in MAPA_BANDERAS_IPC:
+        if bandera in argumentos and GestorAtajos.enviar_comando_a_instancia_activa(comando):
+            return True
+    return False
 
-    if "--alternar-agenda" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_ALTERNAR_AGENDA
-    ):
-        return
-    if "--traer-frente" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_TRAER_FRENTE
-    ):
-        return
-    if "--enviar-fondo" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_ENVIAR_FONDO
-    ):
-        return
-    if "--plegar-agenda" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_PLEGAR_AGENDA
-    ):
-        return
-    if "--bloquear-boveda" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_BLOQUEAR_BOVEDA
-    ):
-        return
-    if "--abrir-personal" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_ABRIR_PERSONAL
-    ):
-        return
-    if "--abrir-negocio" in sys.argv and GestorAtajos.enviar_comando_a_instancia_activa(
-        COMANDO_ABRIR_NEGOCIO
-    ):
-        return
 
-    # Instancia única estricta si se invoca sin banderas IPC
+def main() -> None:
+    """Punto de entrada principal de FDC-SKEMA."""
+    if _procesar_banderas_cli(sys.argv[1:]):
+        return
     if GestorAtajos.enviar_comando_a_instancia_activa(COMANDO_TRAER_FRENTE):
         return
 
@@ -360,341 +416,25 @@ def main() -> None:
         (not gestor_bd.tiene_boveda) or gestor_bd.boveda_desbloqueada,
     )
 
-    widget = WidgetCalendarioEscritorio(gestor_bd, gestor_ajustes, gestor_temas=gestor_temas)
-    ventana = VentanaEspacioTrabajo(
-        gestor_bd,
-        etiqueta_negocio=gestor_ajustes.etiqueta_ambito_negocio,
-        gestor_ajustes=gestor_ajustes,
-        gestor_temas=gestor_temas,
-    )
-    dialogo_configuracion = DialogoConfiguracion(
-        gestor_ajustes,
-        widget,
-        gestor_bd=gestor_bd,
-        gestor_temas=gestor_temas,
-    )
-
     filtro_inactividad = _FiltroInactividad(aplicacion)
     aplicacion.installEventFilter(filtro_inactividad)
 
-    bandeja = QSystemTrayIcon(icono, aplicacion)
-    bandeja.setToolTip("FDC-SKEMA")
-    menu_bandeja = QMenu()
-
-    def asegurar_desbloqueo() -> bool:
-        if not gestor_bd.tiene_boveda or gestor_bd.boveda_desbloqueada:
-            return True
-        dialogo = DialogoDesbloqueo(gestor_bd, gestor_temas=gestor_temas)
-        aceptado = dialogo.exec() == DialogoDesbloqueo.DialogCode.Accepted
-        if aceptado:
-            compuerta.configurar(gestor_ajustes.permiso_internet, True)
-            widget.refrescar()
-            ventana.refrescar_todo()
-        return aceptado
-
-    def restaurar_widget_tras_espacio() -> None:
-        if ventana.isVisible():
-            return
-        if gestor_ajustes.modo_oculto:
-            widget.hide()
-            return
-        widget.refrescar()
-        widget.show()
-        if widget.en_primer_plano:
-            widget.establecer_modo_primer_plano(True)
-            widget.enfocar_navegacion_teclado()
-        else:
-            widget.establecer_modo_primer_plano(False)
-
-    def traer_aplicacion_al_frente() -> None:
-        if not asegurar_desbloqueo():
-            return
-        if ventana.isVisible():
-            widget.hide()
-            ventana.raise_()
-            ventana.activateWindow()
-            if QGuiApplication.platformName() == "wayland":
-                QTimer.singleShot(20, widget.activar_espacio_en_kwin_wayland)
-            return
-        widget.refrescar()
-        widget.establecer_modo_primer_plano(True)
-        widget.enfocar_navegacion_teclado()
-
-    def enviar_aplicacion_al_fondo() -> None:
-        ventana.guardar_pendientes()
-        if ventana.isVisible():
-            ventana.hide()
-        if gestor_ajustes.modo_oculto:
-            widget.establecer_modo_primer_plano(False)
-            widget.hide()
-            return
-        widget.establecer_modo_primer_plano(False)
-        widget.show()
-
-    def replegar_aplicacion() -> None:
-        ventana.guardar_pendientes()
-        if ventana.isVisible():
-            ventana.hide()
-            restaurar_widget_tras_espacio()
-            return
-        widget.replegar()
-
-    def alternar_agenda() -> None:
-        if not asegurar_desbloqueo():
-            return
-        if ventana.isVisible():
-            replegar_aplicacion()
-            return
-        if widget.isVisible():
-            widget.hide()
-            return
-        widget.refrescar()
-        widget.show()
-        widget.establecer_modo_primer_plano(False)
-
-    def abrir_ambito(ambito: str) -> None:
-        destino = "negocio" if ambito == "negocio" else "personal"
-        activos = gestor_ajustes.ambitos_activos
-        if destino == "personal" and activos == "solo_negocio":
-            return
-        if destino == "negocio" and activos == "solo_personal":
-            return
-        if not asegurar_desbloqueo():
-            return
-        widget.hide()
-        ventana.abrir_en_ambito(destino)
-        if QGuiApplication.platformName() == "wayland":
-            QTimer.singleShot(25, widget.activar_espacio_en_kwin_wayland)
-
-    def bloquear_boveda_activa() -> None:
-        ventana.guardar_pendientes()
-        ventana.hide()
-        widget.hide()
-        if gestor_bd.tiene_boveda and gestor_bd.boveda_desbloqueada:
-            gestor_bd.bloquear_boveda()
-            compuerta.configurar(gestor_ajustes.permiso_internet, False)
-            bandeja.showMessage("FDC-SKEMA", "Bóveda bloqueada y memoria limpia.", QSystemTrayIcon.MessageIcon.Information, 3000)
-
-    def salir_aplicacion() -> None:
-        ventana.guardar_pendientes()
-        if gestor_bd.tiene_boveda and gestor_bd.boveda_desbloqueada:
-            gestor_bd.bloquear_boveda()
-        aplicacion.quit()
-
-    def reconstruir_menu_bandeja() -> None:
-        menu_bandeja.clear()
-        acc_alternar = QAction("Mostrar / ocultar agenda", menu_bandeja)
-        acc_alternar.triggered.connect(alternar_agenda)
-        menu_bandeja.addAction(acc_alternar)
-
-        acc_frente = QAction("Traer widget encima (Ctrl+Alt+S)", menu_bandeja)
-        acc_frente.triggered.connect(traer_aplicacion_al_frente)
-        menu_bandeja.addAction(acc_frente)
-
-        acc_fondo = QAction("Enviar al fondo (Ctrl+Alt+F)", menu_bandeja)
-        acc_fondo.triggered.connect(enviar_aplicacion_al_fondo)
-        menu_bandeja.addAction(acc_fondo)
-
-        activos = gestor_ajustes.ambitos_activos
-        if activos in ("solo_personal", "personal_negocio"):
-            acc_per = QAction("Abrir Personal (Ctrl+Alt+1)", menu_bandeja)
-            acc_per.triggered.connect(lambda: abrir_ambito("personal"))
-            menu_bandeja.addAction(acc_per)
-        if activos in ("solo_negocio", "personal_negocio"):
-            acc_neg = QAction(
-                f"Abrir {gestor_ajustes.etiqueta_ambito_negocio} (Ctrl+Alt+2)",
-                menu_bandeja,
-            )
-            acc_neg.triggered.connect(lambda: abrir_ambito("negocio"))
-            menu_bandeja.addAction(acc_neg)
-
-        menu_bandeja.addSeparator()
-        acc_cfg = QAction("Configuración…", menu_bandeja)
-        acc_cfg.triggered.connect(lambda: (asegurar_desbloqueo() and dialogo_configuracion.exec()))
-        menu_bandeja.addAction(acc_cfg)
-
-        if gestor_bd.tiene_boveda:
-            acc_bloq = QAction("Bloquear bóveda", menu_bandeja)
-            acc_bloq.triggered.connect(bloquear_boveda_activa)
-            menu_bandeja.addAction(acc_bloq)
-
-        menu_bandeja.addSeparator()
-        acc_salir = QAction("Salir", menu_bandeja)
-        acc_salir.triggered.connect(salir_aplicacion)
-        menu_bandeja.addAction(acc_salir)
-        gestor_idioma.aplicar_a_menu(menu_bandeja)
-
-    gestor_atajos = GestorAtajos()
-    gestor_atajos.iniciar_servidor_ipc()
-    gestor_atajos.registrar_atajo_global_portal(
-        gestor_ajustes.atajo_global_agenda,
-        gestor_ajustes.atajo_traer_frente,
-        gestor_ajustes.atajo_enviar_fondo,
+    controlador = ControladorAplicacion(
+        aplicacion=aplicacion,
+        icono=icono,
+        gestor_ajustes=gestor_ajustes,
+        gestor_bd=gestor_bd,
+        gestor_temas=gestor_temas,
+        gestor_idioma=gestor_idioma,
+        compuerta=compuerta,
+        filtro_inactividad=filtro_inactividad,
+        intervalos_tasas_ms=INTERVALOS_TASAS_MS,
+        fabrica_tarea_tasas=_TareaSincronizacionTasas,
+        aplicar_tasas_fn=aplicar_tasas_sincronizadas_en_memoria,
+        asegurar_desktop_fn=asegurar_desktop_file,
+        sincronizar_autostart_fn=sincronizar_autostart_escritorio,
     )
-    gestor_atajos.agenda_solicitada.connect(alternar_agenda)
-    gestor_atajos.frente_solicitado.connect(traer_aplicacion_al_frente)
-    gestor_atajos.fondo_solicitado.connect(enviar_aplicacion_al_fondo)
-    gestor_atajos.repliegue_solicitado.connect(replegar_aplicacion)
-    gestor_atajos.bloqueo_solicitado.connect(bloquear_boveda_activa)
-    gestor_atajos.ambito_personal_solicitado.connect(lambda: abrir_ambito("personal"))
-    gestor_atajos.ambito_negocio_solicitado.connect(lambda: abrir_ambito("negocio"))
-
-    def aplicar_configuracion_viva() -> None:
-        establecer_decimales_monto_ui(gestor_ajustes.decimales_monto)
-        gestor_idioma.establecer_idioma(gestor_ajustes.idioma)
-        compuerta.configurar(
-            gestor_ajustes.permiso_internet,
-            (not gestor_bd.tiene_boveda) or gestor_bd.boveda_desbloqueada,
-        )
-        gestor_temas.aplicar()
-        widget.refrescar()
-        ventana.actualizar_configuracion()
-        if ventana.isVisible() or gestor_ajustes.modo_oculto:
-            widget.hide()
-        else:
-            widget.show()
-        gestor_atajos.registrar_atajo_global_portal(
-            gestor_ajustes.atajo_global_agenda,
-            gestor_ajustes.atajo_traer_frente,
-            gestor_ajustes.atajo_enviar_fondo,
-        )
-        asegurar_desktop_file(
-            gestor_ajustes.atajo_global_agenda,
-            gestor_ajustes.atajo_traer_frente,
-            gestor_ajustes.atajo_enviar_fondo,
-        )
-        sincronizar_autostart_escritorio(gestor_ajustes.inicio_automatico)
-        reconstruir_menu_bandeja()
-        if gestor_ajustes.mostrar_bandeja:
-            bandeja.show()
-        else:
-            bandeja.hide()
-        programar_temporizador_tasas()
-
-    def abrir_configuracion_seccion(seccion: str = "") -> None:
-        if not asegurar_desbloqueo():
-            return
-        if seccion:
-            dialogo_configuracion.abrir_en_seccion(seccion)
-        dialogo_configuracion.exec()
-
-    dialogo_configuracion.configuracion_aplicada.connect(aplicar_configuracion_viva)
-    dialogo_configuracion.datos_modificados.connect(
-        lambda: (widget.refrescar(), ventana.refrescar_todo())
-    )
-    dialogo_configuracion.bloqueo_solicitado.connect(bloquear_boveda_activa)
-    widget.solicitar_configuracion.connect(lambda: abrir_configuracion_seccion(""))
-    widget.solicitar_panel.connect(abrir_ambito)
-    widget.dia_cambiado.connect(ventana.seleccionar_fecha_iso)
-    widget.solicitar_repliegue.connect(replegar_aplicacion)
-    widget.solicitar_frente.connect(traer_aplicacion_al_frente)
-    widget.solicitar_fondo.connect(enviar_aplicacion_al_fondo)
-    widget.agenda_modificada.connect(ventana.refrescar_todo)
-    ventana.plegar_solicitado.connect(replegar_aplicacion)
-    ventana.solicitar_configuracion.connect(lambda: abrir_configuracion_seccion(""))
-    ventana.solicitar_configuracion_seccion.connect(abrir_configuracion_seccion)
-    ventana.frente_solicitado.connect(traer_aplicacion_al_frente)
-    ventana.fondo_solicitado.connect(enviar_aplicacion_al_fondo)
-    ventana.cerrado_por_usuario.connect(restaurar_widget_tras_espacio)
-    ventana.agenda_modificada.connect(widget.refrescar)
-
-    # Alertas de agenda (30 s) e inactividad
-    def revisar_alertas_e_inactividad() -> None:
-        minutos_bloq = gestor_ajustes.minutos_bloqueo_inactividad
-        if (
-            minutos_bloq > 0
-            and gestor_bd.tiene_boveda
-            and gestor_bd.boveda_desbloqueada
-            and (time.monotonic() - filtro_inactividad.ultima_actividad) >= (minutos_bloq * 60)
-        ):
-            bloquear_boveda_activa()
-            return
-
-        if gestor_bd.tiene_boveda and not gestor_bd.boveda_desbloqueada:
-            return
-        try:
-            servicio_agenda = ServicioAgenda(gestor_bd)
-            for evento in servicio_agenda.obtener_alertas_pendientes():
-                if bandeja.isVisible():
-                    bandeja.showMessage(
-                        f"Recordatorio · {evento.titulo}",
-                        f"{evento.hora_inicio} — {evento.notas or evento.ambito.capitalize()}",
-                        QSystemTrayIcon.MessageIcon.Information,
-                        5000,
-                    )
-                servicio_agenda.marcar_evento_notificado(evento.id)
-        except ErrorBovedaBloqueada:
-            return
-
-    reloj_alertas = QTimer(aplicacion)
-    reloj_alertas.setInterval(30_000)
-    reloj_alertas.timeout.connect(revisar_alertas_e_inactividad)
-    reloj_alertas.start()
-
-    reloj_tasas = QTimer(aplicacion)
-
-    def sincronizar_tasas_periodicas() -> None:
-        if not compuerta.habilitada:
-            return
-        if gestor_ajustes.portal_tasas == "personalizado" and not gestor_ajustes.url_tasas:
-            return
-        try:
-            tasas_usd = compuerta.obtener_tasas_portal(
-                gestor_ajustes.portal_tasas,
-                url_personalizada=gestor_ajustes.url_tasas,
-                codigo_moneda_base="USD",
-                id_portal_cripto=gestor_ajustes.portal_tasas_cripto,
-                url_cripto_personalizada=gestor_ajustes.url_tasas_cripto,
-            )
-            if not tasas_usd:
-                return
-            gestor_ajustes.cache_tasas_mundiales = {
-                cod: formatear_tasa_moneda(val) for cod, val in tasas_usd.items()
-            }
-            gestor_ajustes.fecha_actualizacion_tasas = datetime.now().strftime("%Y-%m-%d %H:%M")
-            servicio = ServicioFinanzas(gestor_bd)
-            principal = str(servicio.obtener_moneda_principal()["codigo"]).upper()
-            tasa_base = convertir_tasa_decimal(tasas_usd.get(principal, Decimal("1.000000")))
-            if principal != "USD" and tasa_base > Decimal("0.000000"):
-                tasas_relativas = {
-                    cod: (val / tasa_base).quantize(SEIS_DECIMALES, rounding=ROUND_HALF_UP)
-                    for cod, val in tasas_usd.items()
-                    if val > Decimal("0.000000")
-                }
-                tasas_relativas[principal] = Decimal("1.000000")
-            else:
-                tasas_relativas = tasas_usd
-            servicio.actualizar_tasas_monedas(tasas_relativas, tasas_relativas_a_principal=True)
-            ventana.refrescar_todo()
-        except (ErrorRedBloqueada, ValueError, OSError):
-            return
-
-    def programar_temporizador_tasas() -> None:
-        reloj_tasas.stop()
-        intervalo = INTERVALOS_TASAS_MS.get(gestor_ajustes.frecuencia_tasas)
-        portal_fiat_listo = (
-            gestor_ajustes.portal_tasas != "personalizado"
-            or bool(gestor_ajustes.url_tasas)
-        )
-        portal_cripto_listo = (
-            gestor_ajustes.portal_tasas_cripto != "personalizado"
-            or bool(gestor_ajustes.url_tasas_cripto)
-        )
-        if intervalo and gestor_ajustes.permiso_internet and portal_fiat_listo and portal_cripto_listo:
-            reloj_tasas.setInterval(intervalo)
-            reloj_tasas.start()
-
-    reloj_tasas.timeout.connect(sincronizar_tasas_periodicas)
-    programar_temporizador_tasas()
-
-    reconstruir_menu_bandeja()
-    bandeja.setContextMenu(menu_bandeja)
-    if gestor_ajustes.mostrar_bandeja:
-        bandeja.show()
-
-    if not gestor_ajustes.modo_oculto:
-        widget.show()
-    sys.exit(aplicacion.exec())
+    sys.exit(controlador.iniciar())
 
 
 if __name__ == "__main__":
@@ -702,6 +442,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "ControladorAplicacion",
     "VERSION_APLICACION",
     "asegurar_desktop_file",
     "crear_icono_skema",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from PySide6.QtCore import Qt, Signal
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QSplitter,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -26,7 +25,6 @@ from PySide6.QtWidgets import (
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
 from fdc_skema.interfaz.temas import GestorTemas, pintar_fondo_ventana
-from fdc_skema.interfaz.traductor_ui import obtener_gestor_idioma
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
     SEIS_DECIMALES,
@@ -507,7 +505,7 @@ class DialogoTasasConversorMundial(QDialog):
             for codigo, tasa in tasas_usd.items()
         }
         self.gestor_ajustes.cache_tasas_mundiales = cache_texto
-        self.gestor_ajustes.fecha_actualizacion_tasas = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.gestor_ajustes.fecha_actualizacion_tasas = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
 
         # Rebasear en memoria hacia la moneda principal sin segunda petición HTTP
         principal = str(self.servicio_finanzas.obtener_moneda_principal()["codigo"]).upper()

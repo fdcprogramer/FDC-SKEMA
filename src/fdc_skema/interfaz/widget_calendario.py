@@ -8,7 +8,20 @@ import os
 import uuid
 from datetime import date, timedelta
 
-from PySide6.QtCore import QEvent, QKeyCombination, QObject, QPoint, QRect, QRectF, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QEventLoop,
+    QKeyCombination,
+    QObject,
+    QPoint,
+    QRect,
+    QRectF,
+    QTimer,
+    Qt,
+    Signal,
+    Slot,
+)
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
 from PySide6.QtGui import (
     QAction,
@@ -29,11 +42,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSizeGrip,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -120,13 +131,18 @@ def calcular_geometria_en_pantalla(
 
 
 class _ReceptorGeometriaKWin(QObject):
-    """Recibe desde KWin la posición previa antes de reencuadrar en Wayland."""
+    """Recibe desde KWin la posición real del widget y la posición previa a expandir."""
 
     posicion_previa_recibida = Signal(int, int)
+    posicion_real_recibida = Signal(int, int, int)
 
     @Slot(int, int)
     def guardar_posicion_previa(self, x: int, y: int) -> None:
         self.posicion_previa_recibida.emit(int(x), int(y))
+
+    @Slot(int, int, int)
+    def sincronizar_posicion_real(self, x: int, y: int, interactivo: int) -> None:
+        self.posicion_real_recibida.emit(int(x), int(y), int(interactivo))
 
 
 class _AsideroRedimension(QWidget):
@@ -374,18 +390,26 @@ class WidgetCalendarioEscritorio(QWidget):
         self._redimension_inicio_global: QPoint | None = None
         self._redimension_geometria_inicial: QRect | None = None
         self._pos_previa_expansion: QPoint | None = None
+        px_inicial = self.gestor_ajustes.pos_x_widget
+        py_inicial = self.gestor_ajustes.pos_y_widget
+        self._pos_escritorio_conocida: QPoint | None = (
+            QPoint(px_inicial, py_inicial)
+            if px_inicial is not None and py_inicial is not None
+            else None
+        )
         self._alto_bloqueado: int | None = None
         self._ancho_compacto: int = self.gestor_ajustes.ancho_widget
         self._bloqueando_geometria = False
         self._receptor_kwin: _ReceptorGeometriaKWin | None = None
         self._ruta_dbus_registrada = False
+        self._nombre_vigilante_kwin: str | None = None
         self._en_primer_plano = False
         self._capa_inicial_aplicada = False
 
         self.setObjectName("widgetCalendarioFlotante")
         self.setWindowTitle("FDC-SKEMA")
         banderas = Qt.WindowType.FramelessWindowHint
-        if QGuiApplication.platformName() != "wayland":
+        if not self._es_wayland():
             banderas |= Qt.WindowType.WindowStaysOnBottomHint
         self.setWindowFlags(banderas)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -399,18 +423,23 @@ class WidgetCalendarioEscritorio(QWidget):
             self.gestor_temas.tema_cambiado.connect(self._aplicar_estilo_flotante)
         obtener_gestor_idioma().idioma_cambiado.connect(self.refrescar)
 
-        self.resize(self.gestor_ajustes.ancho_widget, self.gestor_ajustes.alto_widget)
-        if (
-            self.gestor_ajustes.pos_x_widget is not None
-            and self.gestor_ajustes.pos_y_widget is not None
-        ):
-            self.move(self.gestor_ajustes.pos_x_widget, self.gestor_ajustes.pos_y_widget)
+        self._bloqueando_geometria = True
+        try:
+            self.resize(self.gestor_ajustes.ancho_widget, self.gestor_ajustes.alto_widget)
+            if self._pos_escritorio_conocida is not None:
+                self.move(self._pos_escritorio_conocida)
+        finally:
+            self._bloqueando_geometria = False
+
+        if self._es_wayland():
+            self._sincronizar_vigilante_kwin_wayland(aplicar_posicion_ahora=False)
 
         self._reconstruir_menu_paneles()
         self.refrescar()
         aplicacion = QApplication.instance()
         if aplicacion is not None:
             aplicacion.installEventFilter(self)
+            aplicacion.aboutToQuit.connect(self._desinstalar_vigilante_kwin_wayland)
 
     def _construir_interfaz(self) -> None:
         raiz = QVBoxLayout(self)
@@ -764,16 +793,28 @@ class WidgetCalendarioEscritorio(QWidget):
         pintor.end()
 
     # ------------------------------------------------------------------
-    # Puente KWin 6 (Wayland) para reencuadrar dentro de la pantalla
+    # Puente KWin 6 (Wayland) y fijación de posición en escritorio
     # ------------------------------------------------------------------
+    @staticmethod
+    def _es_wayland() -> bool:
+        return QGuiApplication.platformName() == "wayland"
+
+    def _coordenadas_persistibles_compactas(self) -> tuple[int | None, int | None]:
+        if self.panel_itinerario.isVisible() and self._pos_previa_expansion is not None:
+            return self._pos_previa_expansion.x(), self._pos_previa_expansion.y()
+        if self._pos_escritorio_conocida is not None:
+            return self._pos_escritorio_conocida.x(), self._pos_escritorio_conocida.y()
+        return self.gestor_ajustes.pos_x_widget, self.gestor_ajustes.pos_y_widget
+
     def _registrar_receptor_kwin(self) -> None:
-        if QGuiApplication.platformName() != "wayland":
+        if not self._es_wayland():
             return
         bus = QDBusConnection.sessionBus()
         if not bus.isConnected():
             return
         receptor = _ReceptorGeometriaKWin(self)
         receptor.posicion_previa_recibida.connect(self._guardar_posicion_previa_kwin)
+        receptor.posicion_real_recibida.connect(self._al_recibir_posicion_real_kwin)
         if bus.registerObject(
             RUTA_DBUS_GEOMETRIA,
             receptor,
@@ -783,20 +824,446 @@ class WidgetCalendarioEscritorio(QWidget):
             self._ruta_dbus_registrada = True
 
     def _guardar_posicion_previa_kwin(self, x: int, y: int) -> None:
-        self._pos_previa_expansion = QPoint(x, y)
+        self._pos_previa_expansion = QPoint(int(x), int(y))
+        alto_guardar = (
+            self._alto_bloqueado if self._alto_bloqueado is not None else self.height()
+        )
+        self.gestor_ajustes.guardar_geometria_widget(
+            self._ancho_compacto, alto_guardar, int(x), int(y)
+        )
 
-    def _area_pantalla_activa(self) -> QRect:
+    def _al_recibir_posicion_real_kwin(self, x: int, y: int, interactivo: int) -> None:
+        self._pos_escritorio_conocida = QPoint(int(x), int(y))
+        if int(interactivo) != 0:
+            self._pos_previa_expansion = None
+        px, py = self._coordenadas_persistibles_compactas()
+        ancho_guardar = self._ancho_compacto if self.panel_itinerario.isVisible() else self.width()
+        alto_guardar = (
+            self._alto_bloqueado
+            if (self.panel_itinerario.isVisible() and self._alto_bloqueado is not None)
+            else self.height()
+        )
+        self.gestor_ajustes.guardar_geometria_widget(ancho_guardar, alto_guardar, px, py)
+
+    def _area_pantalla_para_punto(self, origen: QPoint | None = None) -> QRect:
+        base_x = origen.x() if origen is not None else self.x()
+        base_y = origen.y() if origen is not None else self.y()
         ancho_ancla = min(max(280, self.width()), max(280, self._ancho_compacto))
-        ancla = QPoint(self.x() + ancho_ancla // 2, self.y() + min(max(10, self.height() // 2), 36))
+        ancla = QPoint(base_x + ancho_ancla // 2, base_y + min(max(10, self.height() // 2), 36))
         pantalla = QGuiApplication.screenAt(ancla)
+        if pantalla is None:
+            pantallas = QGuiApplication.screens()
+            if pantallas:
+                mejor_pantalla = None
+                mejor_distancia = None
+                for candidata in pantallas:
+                    geom = candidata.geometry()
+                    cx = max(geom.left(), min(ancla.x(), geom.right()))
+                    cy = max(geom.top(), min(ancla.y(), geom.bottom()))
+                    dist = (ancla.x() - cx) ** 2 + (ancla.y() - cy) ** 2
+                    if mejor_distancia is None or dist < mejor_distancia:
+                        mejor_distancia = dist
+                        mejor_pantalla = candidata
+                pantalla = mejor_pantalla
         if pantalla is None:
             pantalla = self.screen() or QGuiApplication.primaryScreen()
         if pantalla is None:
             return QRect(0, 0, 1920, 1080)
         return pantalla.availableGeometry()
 
+    def _area_pantalla_activa(self) -> QRect:
+        return self._area_pantalla_para_punto(None)
+
+    def _sincronizar_vigilante_kwin_wayland(self, aplicar_posicion_ahora: bool = False) -> None:
+        if not self._es_wayland():
+            return
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return
+        scripting = QDBusInterface(SERVICIO_KWIN, RUTA_KWIN_SCRIPTING, INTERFAZ_KWIN_SCRIPTING, bus)
+        if not scripting.isValid():
+            return
+
+        pid_actual = os.getpid()
+        nombre_plugin = f"fdc_skema_vigilante_{pid_actual}"
+        if self._nombre_vigilante_kwin:
+            scripting.call("unloadScript", self._nombre_vigilante_kwin)
+        if self._nombre_vigilante_kwin != nombre_plugin:
+            scripting.call("unloadScript", nombre_plugin)
+
+        servicio_local = bus.baseService() if self._ruta_dbus_registrada else ""
+        tiene_pos = self._pos_escritorio_conocida is not None
+        pos_x = int(self._pos_escritorio_conocida.x()) if tiene_pos else 0
+        pos_y = int(self._pos_escritorio_conocida.y()) if tiene_pos else 0
+        ancho_compacto = int(max(280, self._ancho_compacto))
+        alto_compacto = int(max(240, self.height()))
+
+        codigo_js = f"""
+(function() {{
+    const pidObjetivo = {pid_actual};
+    const servicioLocal = {json.dumps(servicio_local)};
+    const rutaLocal = {json.dumps(RUTA_DBUS_GEOMETRIA)};
+    const anchoCompacto = {ancho_compacto};
+    const altoCompacto = {alto_compacto};
+    const enPrimerPlano = {"true" if self._en_primer_plano else "false"};
+    const aplicarAhora = {"true" if aplicar_posicion_ahora else "false"};
+    let tienePos = {"true" if tiene_pos else "false"};
+    let posX = {pos_x};
+    let posY = {pos_y};
+    const registrados = {{}};
+    const vigiladosTitulo = {{}};
+
+    function esWidgetSkema(w) {{
+        if (!w || w.deleted || w.pid !== pidObjetivo) {{
+            return false;
+        }}
+        if (w.dialog || w.modal || w.transient || w.popupWindow) {{
+            return false;
+        }}
+        const capNorm = String(w.captionNormal || "");
+        const cap = String(w.caption || "");
+        return capNorm === "FDC-SKEMA" || cap === "FDC-SKEMA";
+    }}
+
+    function elegirMonitor(anclaX, anclaY, respaldo) {{
+        const pantallas = workspace.screens || [];
+        if (!pantallas.length) {{
+            return respaldo;
+        }}
+        let mejor = null;
+        let mejorDist = Infinity;
+        for (let j = 0; j < pantallas.length; j++) {{
+            const s = pantallas[j];
+            const sg = s.geometry;
+            if (!sg) {{
+                continue;
+            }}
+            if (
+                anclaX >= sg.x && anclaX < sg.x + sg.width &&
+                anclaY >= sg.y && anclaY < sg.y + sg.height
+            ) {{
+                return s;
+            }}
+            const cx = Math.max(sg.x, Math.min(anclaX, sg.x + sg.width));
+            const cy = Math.max(sg.y, Math.min(anclaY, sg.y + sg.height));
+            const dx = anclaX - cx;
+            const dy = anclaY - cy;
+            const dist = dx * dx + dy * dy;
+            if (dist < mejorDist) {{
+                mejorDist = dist;
+                mejor = s;
+            }}
+        }}
+        return mejor || respaldo;
+    }}
+
+    function obtenerAreaMonitor(anclaX, anclaY, w) {{
+        const monitorElegido = elegirMonitor(anclaX, anclaY, w.output);
+        if (monitorElegido) {{
+            let area = null;
+            try {{
+                area = workspace.clientArea(KWin.PlacementArea, monitorElegido, workspace.currentDesktop);
+            }} catch (_err) {{
+                area = monitorElegido.geometry;
+            }}
+            if (!area || area.width <= 0 || area.height <= 0) {{
+                area = monitorElegido.geometry;
+            }}
+            return area;
+        }}
+        return workspace.clientArea(2, w);
+    }}
+
+    function reencuadrarCoordenadas(xDeseado, yDeseado, w, margenBorde) {{
+        const g = w.frameGeometry;
+        const anchoW = (g && g.width > 40) ? g.width : anchoCompacto;
+        const altoW = (g && g.height > 40) ? g.height : altoCompacto;
+        const anchoAncla = Math.min(anchoW, anchoCompacto);
+        const anclaX = xDeseado + anchoAncla * 0.5;
+        const anclaY = yDeseado + Math.min(altoW * 0.5, 36);
+        const area = obtenerAreaMonitor(anclaX, anclaY, w);
+        if (!area || area.width <= 0 || area.height <= 0) {{
+            return {{ x: xDeseado, y: yDeseado }};
+        }}
+        const minX = area.x + margenBorde;
+        const maxX = Math.max(minX, area.x + area.width - anchoW - margenBorde);
+        const minY = area.y + margenBorde;
+        const maxY = Math.max(minY, area.y + area.height - altoW - margenBorde);
+        return {{
+            x: Math.max(minX, Math.min(xDeseado, maxX)),
+            y: Math.max(minY, Math.min(yDeseado, maxY))
+        }};
+    }}
+
+    function aplicarPropiedadesVentana(w) {{
+        w.skipTaskbar = true;
+        w.skipPager = true;
+        w.skipSwitcher = true;
+        w.onAllDesktops = true;
+        if (enPrimerPlano) {{
+            w.minimized = false;
+            w.keepBelow = false;
+            w.keepAbove = true;
+        }} else {{
+            w.keepAbove = false;
+            w.keepBelow = true;
+        }}
+    }}
+
+    function ubicarEnPosicionFija(w) {{
+        const g = w.frameGeometry;
+        if (!g) {{
+            return;
+        }}
+        if (tienePos) {{
+            const dest = reencuadrarCoordenadas(posX, posY, w, 0);
+            if (Math.abs(g.x - dest.x) > 0.5 || Math.abs(g.y - dest.y) > 0.5) {{
+                w.frameGeometry = {{ x: dest.x, y: dest.y, width: g.width, height: g.height }};
+            }}
+        }} else {{
+            const dest = reencuadrarCoordenadas(g.x, g.y, w, 8);
+            if (Math.abs(g.x - dest.x) > 0.5 || Math.abs(g.y - dest.y) > 0.5) {{
+                w.frameGeometry = {{ x: dest.x, y: dest.y, width: g.width, height: g.height }};
+            }}
+            posX = dest.x;
+            posY = dest.y;
+            tienePos = true;
+            if (servicioLocal) {{
+                callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(posX), Math.round(posY), 0);
+            }}
+        }}
+    }}
+
+    function vincularWidget(w, reposicionar) {{
+        if (!esWidgetSkema(w)) {{
+            return;
+        }}
+        aplicarPropiedadesVentana(w);
+        if (reposicionar || !tienePos) {{
+            ubicarEnPosicionFija(w);
+        }}
+        const uid = String(w.internalId || "");
+        if (uid && !registrados[uid]) {{
+            registrados[uid] = true;
+            w.interactiveMoveResizeFinished.connect(function() {{
+                if (!w || w.deleted) {{
+                    return;
+                }}
+                const gf = w.frameGeometry;
+                if (!gf) {{
+                    return;
+                }}
+                posX = gf.x;
+                posY = gf.y;
+                tienePos = true;
+                if (servicioLocal) {{
+                    callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(gf.x), Math.round(gf.y), 1);
+                }}
+            }});
+        }}
+    }}
+
+    const actuales = workspace.windowList();
+    for (let i = 0; i < actuales.length; i++) {{
+        const w = actuales[i];
+        if (esWidgetSkema(w)) {{
+            vincularWidget(w, aplicarAhora);
+        }}
+    }}
+
+    workspace.windowAdded.connect(function(w) {{
+        if (!w || w.deleted || w.pid !== pidObjetivo) {{
+            return;
+        }}
+        if (esWidgetSkema(w)) {{
+            vincularWidget(w, true);
+            return;
+        }}
+        if (!w.dialog && !w.modal && !w.transient && !w.popupWindow) {{
+            const uid = String(w.internalId || "");
+            if (uid && !vigiladosTitulo[uid]) {{
+                vigiladosTitulo[uid] = true;
+                w.captionChanged.connect(function() {{
+                    if (esWidgetSkema(w)) {{
+                        vincularWidget(w, true);
+                    }}
+                }});
+            }}
+        }}
+    }});
+
+    workspace.windowRemoved.connect(function(w) {{
+        if (!w) {{
+            return;
+        }}
+        const uid = String(w.internalId || "");
+        if (uid) {{
+            delete registrados[uid];
+            delete vigiladosTitulo[uid];
+        }}
+    }});
+}})();
+"""
+        ruta_js = obtener_ruta_socket_ipc("fdc-skema-vigilante-kwin.js")
+        try:
+            ruta_js.write_text(codigo_js, encoding="utf-8")
+            try:
+                os.chmod(ruta_js, 0o600)
+            except OSError:
+                pass
+            resp = scripting.call("loadScript", str(ruta_js), nombre_plugin)
+            if resp.type() == QDBusMessage.MessageType.ErrorMessage or not resp.arguments():
+                return
+            id_script = int(resp.arguments()[0])
+            if id_script < 0:
+                return
+            ejecutor = QDBusInterface(
+                SERVICIO_KWIN,
+                f"/Scripting/Script{id_script}",
+                INTERFAZ_KWIN_SCRIPT,
+                bus,
+            )
+            if not ejecutor.isValid():
+                ejecutor = QDBusInterface(SERVICIO_KWIN, f"/{id_script}", INTERFAZ_KWIN_SCRIPT, bus)
+            if ejecutor.isValid():
+                ejecutor.call("run")
+                self._nombre_vigilante_kwin = nombre_plugin
+        except (OSError, ValueError, TypeError):
+            return
+
+    def _desinstalar_vigilante_kwin_wayland(self) -> None:
+        if not self._es_wayland():
+            return
+        ruta_js = obtener_ruta_socket_ipc("fdc-skema-vigilante-kwin.js")
+        try:
+            bus = QDBusConnection.sessionBus()
+            if bus.isConnected():
+                scripting = QDBusInterface(
+                    SERVICIO_KWIN, RUTA_KWIN_SCRIPTING, INTERFAZ_KWIN_SCRIPTING, bus
+                )
+                if scripting.isValid():
+                    nombre = self._nombre_vigilante_kwin or f"fdc_skema_vigilante_{os.getpid()}"
+                    scripting.call("unloadScript", nombre)
+        except (OSError, RuntimeError):
+            pass
+        finally:
+            self._nombre_vigilante_kwin = None
+            try:
+                if ruta_js.exists():
+                    ruta_js.unlink()
+            except OSError:
+                pass
+
+    def _capturar_posicion_kwin_wayland(self) -> None:
+        if not self._es_wayland() or not self._ruta_dbus_registrada:
+            return
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return
+        servicio_local = bus.baseService()
+        if not servicio_local:
+            return
+        pid_actual = os.getpid()
+        codigo_js = f"""
+(function() {{
+    const pidObjetivo = {pid_actual};
+    const servicioLocal = {json.dumps(servicio_local)};
+    const rutaLocal = {json.dumps(RUTA_DBUS_GEOMETRIA)};
+    const ventanas = workspace.windowList();
+    for (let i = 0; i < ventanas.length; i++) {{
+        const w = ventanas[i];
+        if (!w || w.deleted || w.pid !== pidObjetivo) {{
+            continue;
+        }}
+        if (w.dialog || w.modal || w.transient || w.popupWindow) {{
+            continue;
+        }}
+        const capNorm = String(w.captionNormal || "");
+        const cap = String(w.caption || "");
+        if (capNorm !== "FDC-SKEMA" && cap !== "FDC-SKEMA") {{
+            continue;
+        }}
+        const g = w.frameGeometry;
+        if (g && servicioLocal) {{
+            callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(g.x), Math.round(g.y), 0);
+        }}
+        break;
+    }}
+}})();
+"""
+        self._ejecutar_script_kwin(codigo_js, "captura-pos")
+        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def ocultar_conservando_posicion(self) -> None:
+        """Captura la posición actual del widget en el escritorio antes de ocultarlo."""
+        if self.isVisible():
+            if self._es_wayland():
+                self._capturar_posicion_kwin_wayland()
+                self._sincronizar_vigilante_kwin_wayland(aplicar_posicion_ahora=False)
+            else:
+                self._pos_escritorio_conocida = QPoint(self.x(), self.y())
+                px, py = self._coordenadas_persistibles_compactas()
+                ancho = self._ancho_compacto if self.panel_itinerario.isVisible() else self.width()
+                alto = (
+                    self._alto_bloqueado
+                    if (self.panel_itinerario.isVisible() and self._alto_bloqueado is not None)
+                    else self.height()
+                )
+                self.gestor_ajustes.guardar_geometria_widget(ancho, alto, px, py)
+        self.hide()
+
+    def mostrar_en_posicion_fija(self) -> None:
+        """Muestra el widget exactamente en la esquina o coordenada donde lo colocó el usuario."""
+        if (
+            self._pos_escritorio_conocida is None
+            and self.gestor_ajustes.pos_x_widget is not None
+            and self.gestor_ajustes.pos_y_widget is not None
+        ):
+            self._pos_escritorio_conocida = QPoint(
+                self.gestor_ajustes.pos_x_widget,
+                self.gestor_ajustes.pos_y_widget,
+            )
+
+        if self._es_wayland():
+            self._sincronizar_vigilante_kwin_wayland(aplicar_posicion_ahora=False)
+            self.show()
+            QTimer.singleShot(
+                20,
+                lambda: self._ajustar_en_kwin_wayland("restaurar", self.width()),
+            )
+            QTimer.singleShot(
+                35,
+                lambda p=self._en_primer_plano: self._aplicar_capa_kwin_wayland(p),
+            )
+            QTimer.singleShot(
+                95,
+                lambda: self._ajustar_en_kwin_wayland("restaurar", self.width()),
+            )
+            return
+
+        destino = self._pos_escritorio_conocida
+        self._bloqueando_geometria = True
+        try:
+            if destino is not None:
+                area = self._area_pantalla_para_punto(destino)
+                nx, ny, _ = calcular_geometria_en_pantalla(
+                    destino.x(),
+                    destino.y(),
+                    self.width(),
+                    self.height(),
+                    area,
+                    margen=0,
+                )
+                self._pos_escritorio_conocida = QPoint(nx, ny)
+                self.move(nx, ny)
+            self.show()
+            if self._pos_escritorio_conocida is not None:
+                self.move(self._pos_escritorio_conocida)
+        finally:
+            self._bloqueando_geometria = False
+
     def _ajustar_en_kwin_wayland(self, modo: str, ancho_referencia: int) -> None:
-        if QGuiApplication.platformName() != "wayland":
+        if not self._es_wayland():
             return
         bus = QDBusConnection.sessionBus()
         if not bus.isConnected():
@@ -810,6 +1277,9 @@ class WidgetCalendarioEscritorio(QWidget):
         prev_x = self._pos_previa_expansion.x() if self._pos_previa_expansion is not None else -1
         prev_y = self._pos_previa_expansion.y() if self._pos_previa_expansion is not None else -1
         tiene_prev = self._pos_previa_expansion is not None
+        tiene_fija = self._pos_escritorio_conocida is not None
+        fija_x = self._pos_escritorio_conocida.x() if tiene_fija else 0
+        fija_y = self._pos_escritorio_conocida.y() if tiene_fija else 0
         ancho_compacto = int(max(280, self._ancho_compacto))
         guardar_prev = (modo == "expandir") and (self._pos_previa_expansion is None)
         if modo == "plegar":
@@ -821,13 +1291,16 @@ class WidgetCalendarioEscritorio(QWidget):
     const modo = {json.dumps(modo)};
     const anchoRef = {int(ancho_referencia)};
     const anchoCompacto = {ancho_compacto};
-    const margen = 8;
+    const margen = (modo === "restaurar" && {"true" if tiene_fija else "false"}) ? 0 : 8;
     const servicioLocal = {json.dumps(servicio_local)};
     const rutaLocal = {json.dumps(RUTA_DBUS_GEOMETRIA)};
     const tienePrev = {"true" if tiene_prev else "false"};
     const guardarPrev = {"true" if guardar_prev else "false"};
     const prevX = {int(prev_x)};
     const prevY = {int(prev_y)};
+    const tieneFija = {"true" if tiene_fija else "false"};
+    const fijaX = {int(fija_x)};
+    const fijaY = {int(fija_y)};
 
     function elegirMonitor(anclaX, anclaY, respaldo) {{
         const pantallas = workspace.screens || [];
@@ -864,13 +1337,23 @@ class WidgetCalendarioEscritorio(QWidget):
     const ventanas = workspace.windowList();
     for (let i = 0; i < ventanas.length; i++) {{
         const w = ventanas[i];
-        if (w.pid !== pidObjetivo || String(w.caption) !== "FDC-SKEMA") {{
+        if (!w || w.deleted || w.pid !== pidObjetivo) {{
+            continue;
+        }}
+        if (w.dialog || w.modal || w.transient || w.popupWindow) {{
+            continue;
+        }}
+        const capNorm = String(w.captionNormal || "");
+        const cap = String(w.caption || "");
+        if (capNorm !== "FDC-SKEMA" && cap !== "FDC-SKEMA") {{
             continue;
         }}
         const g = w.frameGeometry;
+        const baseAnclaX = (modo === "restaurar" && tieneFija) ? fijaX : ((modo === "plegar" && tienePrev) ? prevX : g.x);
+        const baseAnclaY = (modo === "restaurar" && tieneFija) ? fijaY : ((modo === "plegar" && tienePrev) ? prevY : g.y);
         const anchoAncla = Math.min(g.width, anchoCompacto);
-        const anclaX = g.x + anchoAncla * 0.5;
-        const anclaY = g.y + Math.min(g.height * 0.5, 36);
+        const anclaX = baseAnclaX + anchoAncla * 0.5;
+        const anclaY = baseAnclaY + Math.min(g.height * 0.5, 36);
         const monitorElegido = elegirMonitor(anclaX, anclaY, w.output);
         let area = null;
         if (monitorElegido) {{
@@ -892,7 +1375,19 @@ class WidgetCalendarioEscritorio(QWidget):
         const minY = area.y + margen;
         const maxY = Math.max(minY, area.y + area.height - alto - margen);
 
-        if (modo === "expandir" || modo === "reencuadrar") {{
+        if (modo === "restaurar") {{
+            const origenX = tieneFija ? fijaX : g.x;
+            const origenY = tieneFija ? fijaY : g.y;
+            const maxXRest = Math.max(minX, area.x + area.width - g.width - margen);
+            const nx = Math.max(minX, Math.min(origenX, maxXRest));
+            const ny = Math.max(minY, Math.min(origenY, maxY));
+            if (Math.abs(nx - g.x) > 0.5 || Math.abs(ny - g.y) > 0.5) {{
+                w.frameGeometry = {{ x: nx, y: ny, width: g.width, height: g.height }};
+            }}
+            if (!tieneFija && servicioLocal) {{
+                callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(nx), Math.round(ny), 0);
+            }}
+        }} else if (modo === "expandir" || modo === "reencuadrar") {{
             const nx = Math.max(minX, Math.min(g.x, maxX));
             const ny = Math.max(minY, Math.min(g.y, maxY));
             if (Math.round(nx) !== Math.round(g.x) || Math.round(ny) !== Math.round(g.y)) {{
@@ -901,13 +1396,19 @@ class WidgetCalendarioEscritorio(QWidget):
                     const prevCompX = Math.max(minX, Math.min(g.x, maxXComp));
                     callDBus(servicioLocal, rutaLocal, "", "guardar_posicion_previa", Math.round(prevCompX), Math.round(ny));
                 }}
-                w.frameGeometry = {{ x: Math.round(nx), y: Math.round(ny), width: g.width, height: g.height }};
+                w.frameGeometry = {{ x: nx, y: ny, width: g.width, height: g.height }};
+                if (servicioLocal) {{
+                    callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(nx), Math.round(ny), 0);
+                }}
             }}
         }} else if (modo === "plegar" && tienePrev) {{
             const maxXPleg = Math.max(minX, area.x + area.width - g.width - margen);
             const nx = Math.max(minX, Math.min(prevX, maxXPleg));
             const ny = Math.max(minY, Math.min(prevY, maxY));
-            w.frameGeometry = {{ x: Math.round(nx), y: Math.round(ny), width: g.width, height: g.height }};
+            w.frameGeometry = {{ x: nx, y: ny, width: g.width, height: g.height }};
+            if (servicioLocal) {{
+                callDBus(servicioLocal, rutaLocal, "", "sincronizar_posicion_real", Math.round(nx), Math.round(ny), 0);
+            }}
         }}
         break;
     }}
@@ -938,6 +1439,9 @@ class WidgetCalendarioEscritorio(QWidget):
             if ejecutor.isValid():
                 ejecutor.call("run")
             scripting.call("unloadScript", nombre_plugin)
+            QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            if modo in ("expandir", "plegar"):
+                self._sincronizar_vigilante_kwin_wayland(aplicar_posicion_ahora=False)
         except (OSError, ValueError, TypeError):
             return
         finally:
@@ -1185,12 +1689,13 @@ class WidgetCalendarioEscritorio(QWidget):
             self.setMinimumHeight(self._alto_bloqueado)
             self.setMaximumHeight(self._alto_bloqueado)
             self.panel_itinerario.setVisible(True)
-            if QGuiApplication.platformName() != "wayland" and (
+            if not self._es_wayland() and (
                 nuevo_x != self.x() or nuevo_y != self.y()
             ):
                 if estaba_oculto and self._pos_previa_expansion is None:
                     self._pos_previa_expansion = QPoint(self.x(), self.y())
                 self.move(nuevo_x, nuevo_y)
+                self._pos_escritorio_conocida = QPoint(nuevo_x, nuevo_y)
             if estaba_oculto:
                 self.resize(ancho_objetivo, self._alto_bloqueado)
                 tamanos = self.gestor_ajustes.obtener_tamanos_divisor("widget_calendario_itinerario")
@@ -1521,9 +2026,9 @@ class WidgetCalendarioEscritorio(QWidget):
             self.setMinimumHeight(240)
             self.setMaximumHeight(16777215)
             self.resize(self._ancho_compacto, alto_actual)
-            if QGuiApplication.platformName() != "wayland":
+            if not self._es_wayland():
                 if self._pos_previa_expansion is not None:
-                    area = self._area_pantalla_activa()
+                    area = self._area_pantalla_para_punto(self._pos_previa_expansion)
                     px, py, _ = calcular_geometria_en_pantalla(
                         self._pos_previa_expansion.x(),
                         self._pos_previa_expansion.y(),
@@ -1532,7 +2037,11 @@ class WidgetCalendarioEscritorio(QWidget):
                         area,
                     )
                     self.move(px, py)
+                    self._pos_escritorio_conocida = QPoint(px, py)
                     self._pos_previa_expansion = None
+                    self.gestor_ajustes.guardar_geometria_widget(
+                        self._ancho_compacto, alto_actual, px, py
+                    )
             else:
                 QTimer.singleShot(
                     20,
@@ -1545,11 +2054,11 @@ class WidgetCalendarioEscritorio(QWidget):
 
     def replegar(self) -> None:
         if self.gestor_ajustes.modo_oculto:
-            self.hide()
+            self.ocultar_conservando_posicion()
             return
         if self.panel_itinerario.isVisible():
             self.alternar_itinerario()
-        self.show()
+        self.mostrar_en_posicion_fija()
 
     # ------------------------------------------------------------------
     # Capas de escritorio: pegado al fondo vs primer plano (Ctrl+Alt+S/F)
@@ -1632,7 +2141,7 @@ class WidgetCalendarioEscritorio(QWidget):
         self._ejecutar_script_kwin(codigo_js, "espacio-kwin")
 
     def _aplicar_capa_kwin_wayland(self, primer_plano: bool) -> None:
-        if QGuiApplication.platformName() != "wayland":
+        if not self._es_wayland():
             return
         pid_actual = os.getpid()
         activo_js = "true" if primer_plano else "false"
@@ -1646,8 +2155,13 @@ class WidgetCalendarioEscritorio(QWidget):
     let respaldoActiva = null;
     for (let i = 0; i < pila.length; i++) {{
         const w = pila[i];
+        if (!w || w.deleted) {{
+            continue;
+        }}
         const titulo = String(w.caption || "");
-        if (w.pid === pidObjetivo && titulo === "FDC-SKEMA") {{
+        const tituloNorm = String(w.captionNormal || "");
+        const esDialogo = Boolean(w.dialog || w.modal || w.transient || w.popupWindow);
+        if (w.pid === pidObjetivo && !esDialogo && (tituloNorm === "FDC-SKEMA" || titulo === "FDC-SKEMA")) {{
             widget = w;
         }} else if (w.pid === pidObjetivo && (titulo.indexOf("Espacio de trabajo") !== -1 || titulo.indexOf("Workspace") !== -1)) {{
             espacio = w;
@@ -1697,9 +2211,11 @@ class WidgetCalendarioEscritorio(QWidget):
             else "Traer encima de las aplicaciones (Ctrl+Alt+S)"
         )
 
-        if QGuiApplication.platformName() == "wayland":
+        if self._es_wayland():
+            self._sincronizar_vigilante_kwin_wayland(aplicar_posicion_ahora=False)
             if self._en_primer_plano:
-                self.show()
+                if not self.isVisible():
+                    self.mostrar_en_posicion_fija()
                 self.raise_()
                 self.activateWindow()
                 self.enfocar_navegacion_teclado()
@@ -1709,8 +2225,10 @@ class WidgetCalendarioEscritorio(QWidget):
             )
             return
 
-        # X11 / offscreen: alterna banderas conservando geometría
+        # X11 / offscreen: alterna banderas conservando geometría y posición conocida
         geometria = QRect(self.geometry())
+        if self._pos_escritorio_conocida is not None:
+            geometria.moveTopLeft(self._pos_escritorio_conocida)
         estaba_visible = self.isVisible()
         self._bloqueando_geometria = True
         try:
@@ -1723,6 +2241,7 @@ class WidgetCalendarioEscritorio(QWidget):
             self.setGeometry(geometria)
             if estaba_visible or self._en_primer_plano:
                 self.show()
+                self.move(geometria.topLeft())
             if self._en_primer_plano:
                 self.raise_()
                 self.activateWindow()
@@ -1745,87 +2264,73 @@ class WidgetCalendarioEscritorio(QWidget):
             return self.boton_vista_anos
         return self.boton_vista_dias
 
-    def _navegar_tecla_widget(self, objeto: QWidget, evento: QKeyEvent) -> bool:
-        mods = evento.modifiers()
-        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier):
-            return False
-        tecla = evento.key()
-        con_alt = bool(mods & Qt.KeyboardModifier.AltModifier)
-
-        # 1) Cuadrícula de días
-        if objeto is self.panel_vista_dias:
-            if con_alt:
-                if tecla == Qt.Key.Key_Up:
-                    self.boton_vista_dias.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                if tecla == Qt.Key.Key_Down:
-                    btn = self._primer_boton_ambito_visible()
-                    if btn is not None:
-                        btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                        return True
-                if tecla == Qt.Key.Key_Right and self.panel_itinerario.isVisible():
-                    self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                return False
-
-            if tecla == Qt.Key.Key_Left:
-                self._seleccionar_fecha_teclado(self._fecha_activa_obj - timedelta(days=1))
-                return True
-            if tecla == Qt.Key.Key_Right:
-                self._seleccionar_fecha_teclado(self._fecha_activa_obj + timedelta(days=1))
-                return True
+    def _navegar_tecla_panel_dias(self, tecla: int, con_alt: bool) -> bool:
+        """Gestiona navegación con teclado dentro de la cuadrícula mensual de días."""
+        if con_alt:
             if tecla == Qt.Key.Key_Up:
-                self._seleccionar_fecha_teclado(self._fecha_activa_obj - timedelta(days=7))
-                return True
-            if tecla == Qt.Key.Key_Down:
-                self._seleccionar_fecha_teclado(self._fecha_activa_obj + timedelta(days=7))
-                return True
-            if tecla == Qt.Key.Key_PageUp:
-                self._desplazar_mes_teclado(-1)
-                return True
-            if tecla == Qt.Key.Key_PageDown:
-                self._desplazar_mes_teclado(1)
-                return True
-            if tecla == Qt.Key.Key_Home:
-                self._ir_a_hoy()
-                self.enfocar_navegacion_teclado()
-                return True
-            if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-                self._seleccionar_fecha_teclado(self._fecha_activa_obj, abrir_itinerario=True)
-                return True
-            if tecla == Qt.Key.Key_Backspace:
                 self.boton_vista_dias.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 return True
+            if tecla == Qt.Key.Key_Down:
+                btn = self._primer_boton_ambito_visible()
+                if btn is not None:
+                    btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                    return True
+            if tecla == Qt.Key.Key_Right and self.panel_itinerario.isVisible():
+                self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                return True
             return False
 
-        # 2) Pestañas Días | Meses | Años
+        desplazamientos_dias = {
+            Qt.Key.Key_Left: -1,
+            Qt.Key.Key_Right: 1,
+            Qt.Key.Key_Up: -7,
+            Qt.Key.Key_Down: 7,
+        }
+        if tecla in desplazamientos_dias:
+            self._seleccionar_fecha_teclado(
+                self._fecha_activa_obj + timedelta(days=desplazamientos_dias[tecla])
+            )
+            return True
+        if tecla in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            self._desplazar_mes_teclado(-1 if tecla == Qt.Key.Key_PageUp else 1)
+            return True
+        if tecla == Qt.Key.Key_Home:
+            self._ir_a_hoy()
+            self.enfocar_navegacion_teclado()
+            return True
+        if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self._seleccionar_fecha_teclado(self._fecha_activa_obj, abrir_itinerario=True)
+            return True
+        if tecla == Qt.Key.Key_Backspace:
+            self.boton_vista_dias.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        return False
+
+    def _navegar_tecla_pestanas(self, objeto: QWidget, tecla: int) -> bool:
+        """Gestiona navegación con flechas en las pestañas Días | Meses | Años."""
         pestanas = (
             ("dias", self.boton_vista_dias),
             ("meses", self.boton_vista_meses),
             ("anos", self.boton_vista_anos),
         )
         botones_pestanas = [b for _, b in pestanas]
-        if objeto in botones_pestanas:
-            idx = botones_pestanas.index(objeto)
-            if tecla == Qt.Key.Key_Left:
-                clave, boton = pestanas[(idx - 1) % len(pestanas)]
-                self._cambiar_vista(clave)
-                boton.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Right:
-                clave, boton = pestanas[(idx + 1) % len(pestanas)]
-                self._cambiar_vista(clave)
-                boton.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self.enfocar_navegacion_teclado()
-                return True
-            if tecla == Qt.Key.Key_Up:
-                self.boton_hoy.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            return False
+        idx = botones_pestanas.index(objeto)
+        if tecla in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            paso = -1 if tecla == Qt.Key.Key_Left else 1
+            clave, boton = pestanas[(idx + paso) % len(pestanas)]
+            self._cambiar_vista(clave)
+            boton.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.enfocar_navegacion_teclado()
+            return True
+        if tecla == Qt.Key.Key_Up:
+            self.boton_hoy.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        return False
 
-        # 3) Botones de cabecera
+    def _navegar_tecla_cabecera(self, objeto: QWidget, tecla: int) -> bool:
+        """Gestiona navegación con flechas en la barra superior de acciones."""
         cabecera = [
             self.boton_anterior,
             self.boton_hoy,
@@ -1834,163 +2339,187 @@ class WidgetCalendarioEscritorio(QWidget):
             self.boton_itinerario,
             self.boton_configuracion,
         ]
-        if objeto in cabecera:
-            idx = cabecera.index(objeto)
-            if tecla == Qt.Key.Key_Left:
-                cabecera[(idx - 1) % len(cabecera)].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Right:
-                cabecera[(idx + 1) % len(cabecera)].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Down:
-                self._pestana_vista_activa().setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            return False
+        idx = cabecera.index(objeto)
+        if tecla in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            paso = -1 if tecla == Qt.Key.Key_Left else 1
+            cabecera[(idx + paso) % len(cabecera)].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Down:
+            self._pestana_vista_activa().setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        return False
 
-        # 4) Cuadrícula Meses (4×3)
-        if objeto in self._botones_meses:
-            idx = self._botones_meses.index(objeto)
-            if tecla == Qt.Key.Key_Left:
-                if idx > 0:
-                    self._botones_meses[idx - 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._anio_visible -= 1
-                    self._actualizar_titulo()
-                    self._pintar_meses()
-                    self._botones_meses[11].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Right:
-                if idx < 11:
-                    self._botones_meses[idx + 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._anio_visible += 1
-                    self._actualizar_titulo()
-                    self._pintar_meses()
-                    self._botones_meses[0].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Up:
-                if idx < 3:
-                    self.boton_vista_meses.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._botones_meses[idx - 3].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Down:
-                if idx > 8:
-                    btn = self._primer_boton_ambito_visible()
-                    if btn is not None:
-                        btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._botones_meses[idx + 3].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-                self._al_elegir_mes(idx + 1)
-                return True
-            return False
+    def _navegar_tecla_cuadricula_doce(
+        self,
+        botones: list[QPushButton],
+        idx: int,
+        tecla: int,
+        boton_superior: QWidget,
+        retroceder_pagina: object,
+        avanzar_pagina: object,
+        activar_indice: object,
+    ) -> bool:
+        """Navega cuadrículas 4×3 compartidas por las vistas Meses y Años."""
+        if tecla == Qt.Key.Key_Left:
+            if idx > 0:
+                botones[idx - 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            else:
+                retroceder_pagina()
+                botones[11].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Right:
+            if idx < 11:
+                botones[idx + 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            else:
+                avanzar_pagina()
+                botones[0].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Up:
+            destino = boton_superior if idx < 3 else botones[idx - 3]
+            destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Down:
+            destino = self._primer_boton_ambito_visible() if idx > 8 else botones[idx + 3]
+            if destino is not None:
+                destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            activar_indice(idx)
+            return True
+        return False
 
-        # 5) Cuadrícula Años (4×3)
-        if objeto in self._botones_anos:
-            idx = self._botones_anos.index(objeto)
-            if tecla == Qt.Key.Key_Left:
-                if idx > 0:
-                    self._botones_anos[idx - 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._anio_base_decada -= 12
-                    self._actualizar_titulo()
-                    self._pintar_anos()
-                    self._botones_anos[11].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Right:
-                if idx < 11:
-                    self._botones_anos[idx + 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._anio_base_decada += 12
-                    self._actualizar_titulo()
-                    self._pintar_anos()
-                    self._botones_anos[0].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Up:
-                if idx < 3:
-                    self.boton_vista_anos.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._botones_anos[idx - 3].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla == Qt.Key.Key_Down:
-                if idx > 8:
-                    btn = self._primer_boton_ambito_visible()
-                    if btn is not None:
-                        btn.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                else:
-                    self._botones_anos[idx + 3].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-                self._al_elegir_anio(idx)
-                return True
-            return False
+    def _retroceder_pagina_meses(self) -> None:
+        self._anio_visible -= 1
+        self._actualizar_titulo()
+        self._pintar_meses()
 
-        # 6) Botones inferiores Personal / Negocio
+    def _avanzar_pagina_meses(self) -> None:
+        self._anio_visible += 1
+        self._actualizar_titulo()
+        self._pintar_meses()
+
+    def _retroceder_pagina_anos(self) -> None:
+        self._anio_base_decada -= 12
+        self._actualizar_titulo()
+        self._pintar_anos()
+
+    def _avanzar_pagina_anos(self) -> None:
+        self._anio_base_decada += 12
+        self._actualizar_titulo()
+        self._pintar_anos()
+
+    def _navegar_tecla_ambitos(self, objeto: QWidget, tecla: int) -> bool:
+        """Gestiona navegación con teclado sobre los botones Personal / Negocio."""
         ambitos_visibles = [
             b for b in (self.boton_ambito_personal, self.boton_ambito_negocio) if not b.isHidden()
         ]
-        if objeto in ambitos_visibles:
-            idx = ambitos_visibles.index(objeto)
-            if tecla == Qt.Key.Key_Left and idx > 0:
-                ambitos_visibles[idx - 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
+        idx = ambitos_visibles.index(objeto)
+        if tecla == Qt.Key.Key_Left and idx > 0:
+            ambitos_visibles[idx - 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Right:
+            if idx + 1 < len(ambitos_visibles):
+                ambitos_visibles[idx + 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
                 return True
-            if tecla == Qt.Key.Key_Right:
-                if idx + 1 < len(ambitos_visibles):
-                    ambitos_visibles[idx + 1].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                if self.panel_itinerario.isVisible():
-                    self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
+            if self.panel_itinerario.isVisible():
+                self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                return True
+        if tecla == Qt.Key.Key_Up:
+            self.enfocar_navegacion_teclado()
+            return True
+        if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            objeto.click()
+            return True
+        return False
+
+    def _navegar_tecla_itinerario(self, objeto: QWidget, tecla: int) -> bool:
+        """Gestiona navegación con teclado en la captura rápida y acordeones del itinerario."""
+        acordeones = [
+            b
+            for b in self.contenido_horario.findChildren(QPushButton)
+            if b.objectName() == "botonAcordeon" and not b.isHidden()
+        ]
+        if objeto is self.ed_rapido_titulo and tecla == Qt.Key.Key_Down:
+            self.ed_rapido_inicio.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if objeto in (self.ed_rapido_inicio, self.ed_rapido_fin, self.boton_rapido_agregar):
             if tecla == Qt.Key.Key_Up:
-                self.enfocar_navegacion_teclado()
+                self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 return True
-            if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                objeto.click()
+            if tecla == Qt.Key.Key_Down and acordeones:
+                acordeones[0].setFocus(Qt.FocusReason.ShortcutFocusReason)
+                self.area_horaria.ensureWidgetVisible(acordeones[0])
                 return True
             return False
+        if objeto not in acordeones:
+            return False
+        idx = acordeones.index(objeto)
+        if tecla == Qt.Key.Key_Up:
+            if idx > 0:
+                destino = acordeones[idx - 1]
+                destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                self.area_horaria.ensureWidgetVisible(destino)
+            else:
+                self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla == Qt.Key.Key_Down and idx + 1 < len(acordeones):
+            destino = acordeones[idx + 1]
+            destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            self.area_horaria.ensureWidgetVisible(destino)
+            return True
+        if tecla == Qt.Key.Key_Left:
+            self.panel_vista_dias.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
+        if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            objeto.click()
+            return True
+        return False
 
-        # 7) Itinerario lateral: captura rápida y acordeones
+    def _navegar_tecla_widget(self, objeto: QWidget, evento: QKeyEvent) -> bool:
+        """Despacha la navegación completa por teclado hacia el subpanel enfocado."""
+        mods = evento.modifiers()
+        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier):
+            return False
+        tecla = evento.key()
+        con_alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+
+        if objeto is self.panel_vista_dias:
+            return self._navegar_tecla_panel_dias(tecla, con_alt)
+        if objeto in (self.boton_vista_dias, self.boton_vista_meses, self.boton_vista_anos):
+            return self._navegar_tecla_pestanas(objeto, tecla)
+        if objeto in (
+            self.boton_anterior,
+            self.boton_hoy,
+            self.boton_siguiente,
+            self.boton_capa,
+            self.boton_itinerario,
+            self.boton_configuracion,
+        ):
+            return self._navegar_tecla_cabecera(objeto, tecla)
+        if objeto in self._botones_meses:
+            return self._navegar_tecla_cuadricula_doce(
+                self._botones_meses,
+                self._botones_meses.index(objeto),
+                tecla,
+                self.boton_vista_meses,
+                self._retroceder_pagina_meses,
+                self._avanzar_pagina_meses,
+                lambda indice: self._al_elegir_mes(indice + 1),
+            )
+        if objeto in self._botones_anos:
+            return self._navegar_tecla_cuadricula_doce(
+                self._botones_anos,
+                self._botones_anos.index(objeto),
+                tecla,
+                self.boton_vista_anos,
+                self._retroceder_pagina_anos,
+                self._avanzar_pagina_anos,
+                self._al_elegir_anio,
+            )
+        if objeto in (self.boton_ambito_personal, self.boton_ambito_negocio) and not objeto.isHidden():
+            return self._navegar_tecla_ambitos(objeto, tecla)
         if self.panel_itinerario.isVisible():
-            acordeones = [
-                b
-                for b in self.contenido_horario.findChildren(QPushButton)
-                if b.objectName() == "botonAcordeon" and not b.isHidden()
-            ]
-            if objeto is self.ed_rapido_titulo and tecla == Qt.Key.Key_Down:
-                self.ed_rapido_inicio.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                return True
-            if objeto in (self.ed_rapido_inicio, self.ed_rapido_fin, self.boton_rapido_agregar):
-                if tecla == Qt.Key.Key_Up:
-                    self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                if tecla == Qt.Key.Key_Down and acordeones:
-                    acordeones[0].setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    self.area_horaria.ensureWidgetVisible(acordeones[0])
-                    return True
-                return False
-            if objeto in acordeones:
-                idx = acordeones.index(objeto)
-                if tecla == Qt.Key.Key_Up:
-                    if idx > 0:
-                        destino = acordeones[idx - 1]
-                        destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                        self.area_horaria.ensureWidgetVisible(destino)
-                    else:
-                        self.ed_rapido_titulo.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                if tecla == Qt.Key.Key_Down and idx + 1 < len(acordeones):
-                    destino = acordeones[idx + 1]
-                    destino.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    self.area_horaria.ensureWidgetVisible(destino)
-                    return True
-                if tecla == Qt.Key.Key_Left:
-                    self.panel_vista_dias.setFocus(Qt.FocusReason.ShortcutFocusReason)
-                    return True
-                if tecla in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                    objeto.click()
-                    return True
+            return self._navegar_tecla_itinerario(objeto, tecla)
         return False
 
     def eventFilter(self, objeto: QObject, evento: QEvent) -> bool:  # noqa: N802
@@ -2016,20 +2545,46 @@ class WidgetCalendarioEscritorio(QWidget):
 
     def showEvent(self, evento) -> None:  # noqa: N802
         super().showEvent(evento)
-        if not self._capa_inicial_aplicada:
-            self._capa_inicial_aplicada = True
-            if QGuiApplication.platformName() == "wayland":
-                QTimer.singleShot(80, lambda: self._aplicar_capa_kwin_wayland(self._en_primer_plano))
-                QTimer.singleShot(95, lambda: self._ajustar_en_kwin_wayland("reencuadrar", self.width()))
-            else:
-                if not self._en_primer_plano:
-                    self.lower()
-                area = self._area_pantalla_activa()
-                nx, ny, _ = calcular_geometria_en_pantalla(
-                    self.x(), self.y(), self.width(), self.height(), area
-                )
-                if nx != self.x() or ny != self.y():
+        es_primera_vez = not self._capa_inicial_aplicada
+        self._capa_inicial_aplicada = True
+        if self._es_wayland():
+            QTimer.singleShot(45, lambda: self._ajustar_en_kwin_wayland("restaurar", self.width()))
+            QTimer.singleShot(65, lambda: self._aplicar_capa_kwin_wayland(self._en_primer_plano))
+            return
+
+        if not self._en_primer_plano:
+            self.lower()
+        if self._bloqueando_geometria:
+            return
+        if self._pos_escritorio_conocida is not None:
+            area = self._area_pantalla_para_punto(self._pos_escritorio_conocida)
+            nx, ny, _ = calcular_geometria_en_pantalla(
+                self._pos_escritorio_conocida.x(),
+                self._pos_escritorio_conocida.y(),
+                self.width(),
+                self.height(),
+                area,
+                margen=0,
+            )
+            if nx != self.x() or ny != self.y():
+                self._bloqueando_geometria = True
+                try:
                     self.move(nx, ny)
+                finally:
+                    self._bloqueando_geometria = False
+            self._pos_escritorio_conocida = QPoint(nx, ny)
+        elif es_primera_vez:
+            area = self._area_pantalla_activa()
+            nx, ny, _ = calcular_geometria_en_pantalla(
+                self.x(), self.y(), self.width(), self.height(), area
+            )
+            if nx != self.x() or ny != self.y():
+                self._bloqueando_geometria = True
+                try:
+                    self.move(nx, ny)
+                finally:
+                    self._bloqueando_geometria = False
+            self._pos_escritorio_conocida = QPoint(self.x(), self.y())
 
     def refrescar(self) -> None:
         self._atajo_esc.setShortcut(QKeySequence(self.gestor_ajustes.atajo_repliegue))
@@ -2158,24 +2713,31 @@ class WidgetCalendarioEscritorio(QWidget):
         super().resizeEvent(evento)
         if self._bloqueando_geometria:
             return
+        if not self._es_wayland() and self.isVisible():
+            self._pos_escritorio_conocida = QPoint(self.x(), self.y())
+        px, py = self._coordenadas_persistibles_compactas()
         if self.panel_itinerario.isVisible():
             self._alto_bloqueado = self.height()
             self.gestor_ajustes.ancho_widget_expandido = self.width()
             self.gestor_ajustes.guardar_geometria_widget(
-                self._ancho_compacto, self.height(), self.x(), self.y()
+                self._ancho_compacto, self.height(), px, py
             )
         else:
             self._ancho_compacto = self.width()
             self.gestor_ajustes.guardar_geometria_widget(
-                self.width(), self.height(), self.x(), self.y()
+                self.width(), self.height(), px, py
             )
 
     def moveEvent(self, evento) -> None:  # noqa: N802
         super().moveEvent(evento)
-        if self._bloqueando_geometria:
+        if self._bloqueando_geometria or self._es_wayland():
             return
+        if self._arrastre_origen is not None:
+            self._pos_previa_expansion = None
+        self._pos_escritorio_conocida = QPoint(self.x(), self.y())
+        px, py = self._coordenadas_persistibles_compactas()
         ancho = self._ancho_compacto if self.panel_itinerario.isVisible() else self.width()
-        self.gestor_ajustes.guardar_geometria_widget(ancho, self.height(), self.x(), self.y())
+        self.gestor_ajustes.guardar_geometria_widget(ancho, self.height(), px, py)
 
 
 __all__ = [

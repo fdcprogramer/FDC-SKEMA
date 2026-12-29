@@ -532,69 +532,89 @@ class ServicioFinanzas:
                     "No se puede eliminar la cuenta porque ya tiene movimientos asociados."
                 ) from error
 
+    @staticmethod
+    def _acumular_movimiento_en_saldos(
+        saldos: dict[int, Decimal],
+        monedas_cuenta: dict[int, str],
+        fila: sqlite3.Row,
+    ) -> None:
+        monto = convertir_a_decimal(fila["monto"])
+        tasa = convertir_tasa_decimal(fila["tasa_cambio"])
+        if tasa <= CERO_TASA:
+            tasa = UNO_TASA
+        tipo = str(fila["tipo"])
+        moneda_mov = str(fila["codigo_moneda"]).strip().upper()
+        moneda_origen = str(fila["moneda_origen"] or "").strip().upper()
+        moneda_destino = str(fila["moneda_destino"] or "").strip().upper()
+        id_origen = int(fila["id_cuenta_origen"]) if fila["id_cuenta_origen"] is not None else -1
+        id_destino = int(fila["id_cuenta_destino"]) if fila["id_cuenta_destino"] is not None else -1
+
+        if tipo == "ingreso" and id_origen in saldos:
+            if moneda_mov == monedas_cuenta[id_origen]:
+                saldos[id_origen] += monto
+            else:
+                saldos[id_origen] += _cuantizar_moneda(monto * tasa)
+        elif tipo == "gasto" and id_origen in saldos:
+            if moneda_mov == monedas_cuenta[id_origen]:
+                saldos[id_origen] -= monto
+            else:
+                saldos[id_origen] -= _cuantizar_moneda(monto * tasa)
+        elif tipo == "transferencia":
+            if id_origen in saldos:
+                saldos[id_origen] -= monto
+            if id_destino in saldos:
+                if moneda_origen and moneda_destino and moneda_origen != moneda_destino:
+                    saldos[id_destino] += _cuantizar_moneda(monto * tasa)
+                else:
+                    saldos[id_destino] += monto
+
+    def _calcular_mapa_saldos_cuentas(
+        self,
+        filas_cuentas: list[sqlite3.Row],
+    ) -> dict[int, Decimal]:
+        if not filas_cuentas:
+            return {}
+        saldos: dict[int, Decimal] = {}
+        monedas_cuenta: dict[int, str] = {}
+        for fila_cta in filas_cuentas:
+            cid = int(fila_cta["id"])
+            saldos[cid] = convertir_a_decimal(fila_cta["saldo_inicial"])
+            monedas_cuenta[cid] = str(fila_cta["codigo_moneda"]).strip().upper()
+
+        ids = list(saldos.keys())
+        marcadores = ", ".join("?" for _ in ids)
+        sql = f"""
+            SELECT m.tipo,
+                   m.monto,
+                   m.codigo_moneda,
+                   m.tasa_cambio,
+                   m.id_cuenta_origen,
+                   m.id_cuenta_destino,
+                   co.codigo_moneda AS moneda_origen,
+                   cd.codigo_moneda AS moneda_destino
+            FROM movimientos m
+            LEFT JOIN cuentas co ON co.id = m.id_cuenta_origen
+            LEFT JOIN cuentas cd ON cd.id = m.id_cuenta_destino
+            WHERE m.estado_pago = 'pagado'
+              AND (m.id_cuenta_origen IN ({marcadores}) OR m.id_cuenta_destino IN ({marcadores}));
+        """
+        with self.gestor_bd.conectar() as conexion:
+            movimientos = conexion.execute(sql, ids + ids).fetchall()
+        for mov in movimientos:
+            self._acumular_movimiento_en_saldos(saldos, monedas_cuenta, mov)
+        return {cid: _cuantizar_moneda(val) for cid, val in saldos.items()}
+
     def calcular_saldo_cuenta(self, id_cuenta: int) -> Decimal:
         """Calcula el saldo vivo exacto respetando transferencias multimoneda."""
         with self.gestor_bd.conectar() as conexion:
             fila_cuenta = conexion.execute(
-                "SELECT saldo_inicial, codigo_moneda FROM cuentas WHERE id = ?;",
+                "SELECT id, saldo_inicial, codigo_moneda FROM cuentas WHERE id = ?;",
                 (id_cuenta,),
             ).fetchone()
             if fila_cuenta is None:
                 raise ValueError("La cuenta indicada no existe.")
-            saldo = convertir_a_decimal(fila_cuenta["saldo_inicial"])
-            moneda_cuenta = str(fila_cuenta["codigo_moneda"]).strip().upper()
-
-            filas = conexion.execute(
-                """
-                SELECT m.tipo,
-                       m.monto,
-                       m.codigo_moneda,
-                       m.tasa_cambio,
-                       m.id_cuenta_origen,
-                       m.id_cuenta_destino,
-                       co.codigo_moneda AS moneda_origen,
-                       cd.codigo_moneda AS moneda_destino
-                FROM movimientos m
-                LEFT JOIN cuentas co ON co.id = m.id_cuenta_origen
-                LEFT JOIN cuentas cd ON cd.id = m.id_cuenta_destino
-                WHERE m.estado_pago = 'pagado'
-                  AND (m.id_cuenta_origen = ? OR m.id_cuenta_destino = ?);
-                """,
-                (id_cuenta, id_cuenta),
-            ).fetchall()
-
-        for fila in filas:
-            monto = convertir_a_decimal(fila["monto"])
-            tasa = convertir_tasa_decimal(fila["tasa_cambio"])
-            if tasa <= CERO_TASA:
-                tasa = UNO_TASA
-            tipo = str(fila["tipo"])
-            moneda_mov = str(fila["codigo_moneda"]).strip().upper()
-            moneda_origen = str(fila["moneda_origen"] or "").strip().upper()
-            moneda_destino = str(fila["moneda_destino"] or "").strip().upper()
-
-            if tipo == "ingreso" and int(fila["id_cuenta_origen"]) == id_cuenta:
-                if moneda_mov == moneda_cuenta:
-                    saldo += monto
-                else:
-                    saldo += _cuantizar_moneda(monto * tasa)
-            elif tipo == "gasto" and int(fila["id_cuenta_origen"]) == id_cuenta:
-                if moneda_mov == moneda_cuenta:
-                    saldo -= monto
-                else:
-                    saldo -= _cuantizar_moneda(monto * tasa)
-            elif tipo == "transferencia":
-                if int(fila["id_cuenta_origen"]) == id_cuenta:
-                    saldo -= monto
-                if (
-                    fila["id_cuenta_destino"] is not None
-                    and int(fila["id_cuenta_destino"]) == id_cuenta
-                ):
-                    if moneda_origen and moneda_destino and moneda_origen != moneda_destino:
-                        saldo += _cuantizar_moneda(monto * tasa)
-                    else:
-                        saldo += monto
-        return _cuantizar_moneda(saldo)
+        mapa = self._calcular_mapa_saldos_cuentas([fila_cuenta])
+        return mapa.get(int(id_cuenta), CERO_MONEDA)
 
     def _resolver_meta_moneda(
         self,
@@ -625,11 +645,12 @@ class ServicioFinanzas:
                 codigo_moneda_base or str(self.obtener_moneda_principal()["codigo"]),
                 mapa_monedas,
             )
+        mapa_saldos = self._calcular_mapa_saldos_cuentas(filas)
         salida: list[dict[str, object]] = []
         for fila in filas:
             id_cuenta = int(fila["id"])
             codigo_moneda = str(fila["codigo_moneda"]).strip().upper()
-            saldo = self.calcular_saldo_cuenta(id_cuenta)
+            saldo = mapa_saldos.get(id_cuenta, CERO_MONEDA)
             saldo_ini = convertir_a_decimal(fila["saldo_inicial"])
             datos_moneda = mapa_monedas.get(codigo_moneda, {})
             simbolo = str(datos_moneda.get("simbolo") or codigo_moneda)
@@ -1676,22 +1697,36 @@ class ServicioFinanzas:
             "saldo_impuesto": _cuantizar_moneda(impuesto_cobrado - impuesto_pagado),
         }
 
+    def _ejecutar_listado_por_ambito(
+        self,
+        sql_base: str,
+        columna_ambito: str,
+        orden_sql: str,
+        ambito: str | None = None,
+    ) -> list[sqlite3.Row]:
+        sql = sql_base
+        parametros: list[object] = []
+        if ambito:
+            sql += f" WHERE {columna_ambito} = ?"
+            parametros.append(ambito.strip().lower())
+        sql += f" ORDER BY {orden_sql};"
+        with self.gestor_bd.conectar() as conexion:
+            return conexion.execute(sql, parametros).fetchall()
+
     # ------------------------------------------------------------------
     # Metas de ahorro
     # ------------------------------------------------------------------
     def listar_metas(self, ambito: str | None = None) -> list[sqlite3.Row]:
-        sql = """
+        return self._ejecutar_listado_por_ambito(
+            """
             SELECT g.*, c.nombre AS cuenta_nombre
             FROM metas_ahorro g
             LEFT JOIN cuentas c ON c.id = g.id_cuenta
-        """
-        parametros: list[object] = []
-        if ambito:
-            sql += " WHERE g.ambito = ?"
-            parametros.append(ambito.strip().lower())
-        sql += " ORDER BY g.id ASC;"
-        with self.gestor_bd.conectar() as conexion:
-            return conexion.execute(sql, parametros).fetchall()
+            """,
+            "g.ambito",
+            "g.id ASC",
+            ambito,
+        )
 
     def agregar_meta(
         self,
@@ -1842,14 +1877,12 @@ class ServicioFinanzas:
     # Deudas y simulador (Avalancha vs. Bola de Nieve vs. Pago Mínimo)
     # ------------------------------------------------------------------
     def listar_deudas(self, ambito: str | None = None) -> list[sqlite3.Row]:
-        sql = "SELECT * FROM deudas"
-        parametros: list[object] = []
-        if ambito:
-            sql += " WHERE ambito = ?"
-            parametros.append(ambito.strip().lower())
-        sql += " ORDER BY nombre ASC;"
-        with self.gestor_bd.conectar() as conexion:
-            return conexion.execute(sql, parametros).fetchall()
+        return self._ejecutar_listado_por_ambito(
+            "SELECT * FROM deudas",
+            "ambito",
+            "nombre ASC",
+            ambito,
+        )
 
     def agregar_deuda(
         self,
@@ -2109,14 +2142,12 @@ class ServicioFinanzas:
         self,
         ambito: str | None = None,
     ) -> list[sqlite3.Row]:
-        sql = "SELECT * FROM elementos_patrimonio"
-        parametros: list[object] = []
-        if ambito:
-            sql += " WHERE ambito = ?"
-            parametros.append(ambito.strip().lower())
-        sql += " ORDER BY naturaleza ASC, nombre ASC;"
-        with self.gestor_bd.conectar() as conexion:
-            return conexion.execute(sql, parametros).fetchall()
+        return self._ejecutar_listado_por_ambito(
+            "SELECT * FROM elementos_patrimonio",
+            "ambito",
+            "naturaleza ASC, nombre ASC",
+            ambito,
+        )
 
     def agregar_elemento_patrimonio(
         self,

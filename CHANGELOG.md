@@ -1,5 +1,31 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.1.8] — 2026-12-28
+
+Fijación permanente de la **posición y esquina del widget flotante** al desplegar el Espacio de Trabajo (`Personal` / `Negocio`) y replegar con **`Esc`** (o `Ctrl+Alt+A` / bandeja) en **KDE Plasma 6 Wayland (`KWin`)** y **X11**, junto con el **endurecimiento integral de seguridad, durabilidad, rendimiento y arquitectura** verificado al `100 %` (`11/11` hallazgos resueltos) por la auditoría `fdc-audit`.
+
+### Correcciones
+- **Vigilante residente en KWin 6 Wayland (`workspace.windowAdded` + `interactiveMoveResizeFinished`):** intercepta la creación de la superficie `xdg_toplevel` en el instante en que se vuelve a mostrar el widget tras `Esc` y la ubica directamente en la esquina elegida por el usuario en el primer fotograma (sin saltar nunca al centro de la pantalla), además de capturar cada arrastre interactivo y sincronizarlo por D-Bus hacia `ajustes.json`.
+- **Protección de coordenadas en monitores secundarios y escalado fraccional (Wayland):** bloquea que `moveEvent`/`resizeEvent` de Qt Wayland sobrescriban `pos_x_widget` y `pos_y_widget` con el origen del monitor (`screen.geometry().topLeft()`), y conserva intactas las dimensiones lógicas en pantallas con escala fraccional (`135 %`, `125 %`, etc.).
+- **Transiciones explícitas `ocultar_conservando_posicion()` y `mostrar_en_posicion_fija()` (Wayland y X11):** preserva tanto la posición compacta en la esquina como la posición previa a expandir el itinerario lateral (`_pos_previa_expansion`) a través de múltiples ciclos de apertura y cierre del Espacio de Trabajo.
+
+### Seguridad, rendimiento y arquitectura (Auditoría `fdc-audit` 11/11)
+- **Compuerta HTTP endurecida (`CompuertaRed`):** lectura acotada a `2 MiB` máximo contra agotamiento de memoria, límite de 3 redirecciones `3xx` con revalidación estricta de esquema `http`/`https` y bloqueo de direcciones link-local/metadatos (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`, `::`).
+- **Protección contra *CSV Formula Injection* (`ServicioArchivos`):** neutralización automática de celdas de texto libre iniciadas por `=`, `+`, `-`, `@`, `\t` o `\r` al exportar movimientos y estados de cuenta CSV, con reversión transparente al reimportar preservando la deduplicación `SHA-256`.
+- **Desbloqueo 2FA TOTP resistente a fuerza bruta (`DialogoDesbloqueo`):** retardo progresivo con `QTimer` desde el 3.er intento fallido (`2 s`, `5 s`, `10 s`) y re-bloqueo automático de la bóveda al alcanzar 5 códigos 2FA inválidos.
+- **Durabilidad física ante cortes eléctricos (`GestorBaseDatos` y `GestorAjustes`):** `flush()` + `os.fsync()` sobre el archivo temporal y el directorio contenedor al escribir atómicamente `fdc_skema.boveda` y `ajustes.json`.
+- **Actualización de tasas asíncrona sin congelar la interfaz:** despacho HTTP periódico mediante `_TareaSincronizacionTasas(QRunnable)` en `QThreadPool`.
+- **Rendimiento SQL `O(1)` y estándar RFC 5545:** eliminación del patrón `N+1` en `obtener_saldos_cuentas()`, emisión de `DTSTAMP` en UTC terminado en `Z` al exportar `.ics`, `0` usos de `datetime.now()` naive, `0` imports sin usar, mínimo privilegio en GitHub Actions (`contents: read` global), inyección automática de `VERSION_RUNTIME` al compilar el AppImage y modularización de `ControladorAplicacion` y servicios críticos (`0` funciones con complejidad `>= 50`).
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.1.8_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.1.8-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.1.8-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.1.8-py3-none-any.whl` y `fdc_skema-0.1.8.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.1.7] — 2026-12-26
 
 Corrección definitiva del **reencuadre multimonitor** del widget flotante al desplegar el itinerario lateral cerca de los bordes del monitor (`KDE Plasma 6 / KWin Wayland` y `X11`).

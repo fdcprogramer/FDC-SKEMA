@@ -21,7 +21,9 @@
 #include <unistd.h>
 
 #define OFFSET_SQUASHFS 65536
-#define VERSION_RUNTIME "0.1.7"
+#ifndef VERSION_RUNTIME
+#define VERSION_RUNTIME "0.1.8"
+#endif
 
 static int existe_en_path(const char *programa) {
     const char *path = getenv("PATH");
