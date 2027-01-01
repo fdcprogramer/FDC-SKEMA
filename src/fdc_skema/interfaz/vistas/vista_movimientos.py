@@ -27,7 +27,13 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
-from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
+from fdc_skema.interfaz.componentes.dialogo_completar_incompleto import (
+    DialogoCompletarRegistroIncompleto,
+)
+from fdc_skema.interfaz.componentes.selector_recurrencia import (
+    SelectorProgramacionMovimiento,
+    SelectorRecurrenciaCategoria,
+)
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_ESTADO,
     ETIQUETAS_TIPO,
@@ -178,6 +184,8 @@ class VistaMovimientos(QWidget):
         self.campo_fecha = QDateEdit(QDate.currentDate())
         self.campo_fecha.setCalendarPopup(True)
         self.campo_fecha.setDisplayFormat("yyyy-MM-dd")
+        self.etiqueta_modalidad_agenda = QLabel("Modalidad de agenda:")
+        self.selector_programacion = SelectorProgramacionMovimiento()
         self.etiqueta_estado_pago = QLabel("Estado del cobro:")
         self.selector_estado = QComboBox()
         for valor, texto in OPCIONES_ESTADO_PAGO:
@@ -211,6 +219,7 @@ class VistaMovimientos(QWidget):
         self.form_cuenta.addRow(self.etiqueta_cuenta_principal, self.selector_cuenta_origen)
         self.form_cuenta.addRow(self.etiqueta_destino, self.selector_cuenta_destino)
         self.form_cuenta.addRow(self.etiqueta_fecha, self.campo_fecha)
+        self.form_cuenta.addRow(self.etiqueta_modalidad_agenda, self.selector_programacion)
         self.form_cuenta.addRow(self.etiqueta_estado_pago, self.selector_estado)
         self.form_cuenta.addRow(self.etiqueta_monto_imp, self.contenedor_monto_imp)
         self.form_cuenta.addRow(self.etiqueta_divisa, self.contenedor_moneda)
@@ -306,6 +315,24 @@ class VistaMovimientos(QWidget):
         lay_inf.setContentsMargins(0, 0, 0, 0)
         lay_inf.setSpacing(6)
 
+        self.marco_incompletos = QFrame()
+        self.marco_incompletos.setStyleSheet(
+            "border-left: 4px solid #F59E0B; background-color: rgba(245, 158, 11, 24);"
+        )
+        fila_inc = QHBoxLayout(self.marco_incompletos)
+        fila_inc.setContentsMargins(8, 5, 8, 5)
+        fila_inc.setSpacing(8)
+        self.lbl_aviso_incompletos = QLabel("")
+        self.lbl_aviso_incompletos.setStyleSheet("font-weight: 600;")
+        self.cmb_incompletos = QComboBox()
+        self.btn_completar_incompleto = QPushButton("Completar cuenta…")
+        self.btn_completar_incompleto.clicked.connect(self._completar_incompleto_seleccionado)
+        fila_inc.addWidget(self.lbl_aviso_incompletos)
+        fila_inc.addWidget(self.cmb_incompletos, 1)
+        fila_inc.addWidget(self.btn_completar_incompleto)
+        self.marco_incompletos.setVisible(False)
+        lay_inf.addWidget(self.marco_incompletos)
+
         grupo_filtros = QGroupBox("Filtros")
         fila_filtros = QHBoxLayout(grupo_filtros)
         self.filtro_mes = QComboBox()
@@ -388,6 +415,16 @@ class VistaMovimientos(QWidget):
         self.selector_moneda.currentIndexChanged.connect(self._actualizar_vista_previa_saldo)
         self.campo_tasa_cambio.textChanged.connect(self._actualizar_vista_previa_saldo)
         self.campo_monto.valor_cambiado.connect(lambda _v: self._actualizar_vista_previa_saldo())
+        self.selector_programacion.establecer_proveedores(
+            lambda: self.campo_monto.valor_decimal(),
+            lambda: date(
+                self.campo_fecha.date().year(),
+                self.campo_fecha.date().month(),
+                self.campo_fecha.date().day(),
+            ),
+        )
+        self.selector_programacion.programacion_cambiada.connect(self._actualizar_vista_previa_saldo)
+        self.selector_programacion.programacion_cambiada.connect(self._actualizar_boton_guardar)
         self.boton_nueva_categoria.clicked.connect(self._crear_categoria_al_vuelo)
         self.boton_guardar.clicked.connect(self._guardar)
         self.boton_limpiar.clicked.connect(self._limpiar_formulario)
@@ -469,6 +506,10 @@ class VistaMovimientos(QWidget):
         self.campo_descripcion.setPlaceholderText("Ej. Cobro de servicio, venta, honorarios…")
         self._establecer_opciones_estado("Cobrado (sumar al saldo ahora)", "Por cobrar (pendiente)")
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_destino, self.selector_cuenta_destino), False)
+        self._ajustar_visibilidad_fila_detalle(
+            (self.etiqueta_modalidad_agenda, self.selector_programacion),
+            self._id_en_edicion is None,
+        )
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_sep_imp, self.campo_impuesto), es_negocio)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_categoria, self.contenedor_categoria), True)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_contacto, self.selector_contacto), True)
@@ -504,6 +545,10 @@ class VistaMovimientos(QWidget):
         self.campo_descripcion.setPlaceholderText("Ej. Compra, servicio, pago a proveedor…")
         self._establecer_opciones_estado("Pagado (restar del saldo ahora)", "Por pagar (pendiente)")
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_destino, self.selector_cuenta_destino), False)
+        self._ajustar_visibilidad_fila_detalle(
+            (self.etiqueta_modalidad_agenda, self.selector_programacion),
+            self._id_en_edicion is None,
+        )
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_sep_imp, self.campo_impuesto), True)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_categoria, self.contenedor_categoria), True)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_contacto, self.selector_contacto), True)
@@ -535,6 +580,10 @@ class VistaMovimientos(QWidget):
         self.campo_descripcion.setPlaceholderText("Ej. Fondeo de caja, cambio de divisa…")
         self._establecer_opciones_estado("Ejecutada (mover saldo ahora)", "Programada (pendiente)")
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_destino, self.selector_cuenta_destino), True)
+        self._ajustar_visibilidad_fila_detalle(
+            (self.etiqueta_modalidad_agenda, self.selector_programacion),
+            False,
+        )
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_sep_imp, self.campo_impuesto), False)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_categoria, self.contenedor_categoria), False)
         self._ajustar_visibilidad_fila_detalle((self.etiqueta_contacto, self.selector_contacto), False)
@@ -569,7 +618,12 @@ class VistaMovimientos(QWidget):
             estilo = "border: 1px solid #EF4444; background-color: rgba(239, 68, 68, 42); font-weight: 700; padding: 6px 14px;"
             texto = "− Registrar salida de cuenta" if es_pagado else "Registrar cuenta por pagar"
         self.boton_guardar.setStyleSheet(estilo)
-        self.boton_guardar.setText("Guardar cambios" if self._id_en_edicion is not None else texto)
+        if self._id_en_edicion is not None:
+            self.boton_guardar.setText("Guardar cambios")
+        elif tipo != "transferencia" and self.selector_programacion.es_multiple():
+            self.boton_guardar.setText("Agendar cuotas / pagos")
+        else:
+            self.boton_guardar.setText(texto)
 
     def _tasa_segura(self) -> Decimal:
         try:
@@ -600,6 +654,14 @@ class VistaMovimientos(QWidget):
         if tipo == "transferencia":
             self._actualizar_vista_previa_transferencia(cid, saldo_act, mon_cta, sim_cta, es_pagado)
             return
+        if tipo != "transferencia" and self._id_en_edicion is None and self.selector_programacion.es_multiple():
+            cuotas = self.selector_programacion.obtener_cuotas()
+            if cuotas:
+                self.etiqueta_vista_previa_saldo.setText(
+                    f"Saldo actual: {actual_txt} · Se agendarán {len(cuotas)} pago(s) "
+                    f"({cuotas[0]['fecha']} → {cuotas[-1]['fecha']})"
+                )
+                return
         if not es_pagado:
             cola = "Cuentas por Cobrar" if tipo == "ingreso" else "Cuentas por Pagar"
             self.etiqueta_vista_previa_saldo.setText(
@@ -819,7 +881,18 @@ class VistaMovimientos(QWidget):
             return
         try:
             if self._id_en_edicion is None:
-                self.servicio_finanzas.agregar_movimiento(**datos)
+                if datos["tipo"] != "transferencia" and self.selector_programacion.es_multiple():
+                    cuotas = self.selector_programacion.obtener_cuotas()
+                    if not cuotas:
+                        QMessageBox.warning(
+                            self,
+                            "FDC-SKEMA",
+                            "Configura al menos una cuota con su fecha en el plan personalizado.",
+                        )
+                        return
+                    self.servicio_finanzas.agregar_movimientos_programados(datos, cuotas)
+                else:
+                    self.servicio_finanzas.agregar_movimiento(**datos)
             else:
                 self.servicio_finanzas.editar_movimiento(self._id_en_edicion, datos)
         except ValueError as error:
@@ -861,12 +934,13 @@ class VistaMovimientos(QWidget):
         cmb_moneda.setCurrentIndex(max(0, cmb_moneda.findData(self.selector_moneda.currentData())))
         ed_presup = CampoMontoContable(decimales=obtener_decimales_monto_ui())
         sel_rec = SelectorRecurrenciaCategoria()
+        sel_rec.establecer_proveedor_monto_referencia(lambda: ed_presup.valor_decimal())
         form.addRow("Nombre:", ed_nombre)
         form.addRow("Flujo:", cmb_flujo)
         form.addRow("Clasificación libre:", cmb_grupo)
         form.addRow("Moneda:", cmb_moneda)
         form.addRow("Presupuesto:", ed_presup)
-        form.addRow("Recurrencia:", sel_rec)
+        form.addRow("Agendamiento:", sel_rec)
         lay.addLayout(form)
         botones = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -883,7 +957,7 @@ class VistaMovimientos(QWidget):
         if dialogo.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            frec, dia, mes = sel_rec.obtener_recurrencia()
+            frec, dia, mes, fechas_pers = sel_rec.obtener_programacion()
             nuevo_id = self.servicio_finanzas.agregar_categoria(
                 nombre=ed_nombre.text(),
                 flujo=str(cmb_flujo.currentData()),
@@ -894,6 +968,7 @@ class VistaMovimientos(QWidget):
                 codigo_moneda=str(cmb_moneda.currentData() or "") or None,
                 frecuencia_recurrencia=frec,
                 mes_recurrencia=mes,
+                fechas_personalizadas=fechas_pers,
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
@@ -908,6 +983,7 @@ class VistaMovimientos(QWidget):
         self._id_en_edicion = None
         self._categoria_pendiente_edicion = None
         self.campo_fecha.setDate(QDate.currentDate())
+        self.selector_programacion.limpiar()
         self.campo_monto.limpiar_monto()
         self.campo_cantidad.establecer_valor("1.00")
         self.campo_impuesto.limpiar_monto()
@@ -1112,6 +1188,41 @@ class VistaMovimientos(QWidget):
             for columna, texto in enumerate(valores):
                 self.tabla.setItem(indice, columna, QTableWidgetItem(texto))
 
+    def _refrescar_banner_incompletos(self, ambito: str | None, dec: int) -> None:
+        pendientes = self.servicio_finanzas.listar_registros_incompletos(
+            ambito=ambito, solo_pendientes=True
+        )
+        self.cmb_incompletos.clear()
+        if not pendientes:
+            self.marco_incompletos.setVisible(False)
+            return
+        self.lbl_aviso_incompletos.setText(
+            f"⚠ Sin cuenta asignada ({len(pendientes)}):"
+        )
+        for fila in pendientes:
+            monto_txt = formatear_monto_contable(str(fila["monto"]), dec)
+            tipo_txt = "Egreso" if str(fila["tipo"]) == "gasto" else "Ingreso"
+            nota = str(fila["destinatario_nota"] or "").strip() or "Sin detalle"
+            self.cmb_incompletos.addItem(
+                f"{fila['fecha']} · {tipo_txt} {monto_txt} {fila['codigo_moneda']} — {nota}",
+                int(fila["id"]),
+            )
+        self.marco_incompletos.setVisible(True)
+
+    def _completar_incompleto_seleccionado(self) -> None:
+        id_inc = self.cmb_incompletos.currentData()
+        if id_inc is None:
+            return
+        dialogo = DialogoCompletarRegistroIncompleto(
+            self.servicio_finanzas,
+            id_registro=int(id_inc),
+            gestor_ajustes=self.gestor_ajustes,
+            parent=self,
+        )
+        if dialogo.exec() == DialogoCompletarRegistroIncompleto.DialogCode.Accepted:
+            self.refrescar_datos(self._ambito)
+            self.cambio_registrado.emit()
+
     def refrescar_datos(self, ambito: str | None) -> None:
         self._ambito = ambito
         self._sincronizar_ambito_formulario(ambito)
@@ -1122,6 +1233,7 @@ class VistaMovimientos(QWidget):
         self.campo_descuento.actualizar_decimales(dec)
         self._recargar_selectores()
         self._actualizar_formato_por_tipo()
+        self._refrescar_banner_incompletos(ambito, dec)
         mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
         self._poblar_tabla_movimientos(
             self._construir_filtros_movimientos(ambito),

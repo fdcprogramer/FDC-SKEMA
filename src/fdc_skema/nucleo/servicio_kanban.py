@@ -68,6 +68,7 @@ class ServicioKanban:
         fecha_limite: str = "",
         contacto_id: int | None = None,
         documento_id: int | None = None,
+        registro_incompleto_id: int | None = None,
     ) -> int:
         ambito_l = _normalizar_ambito(ambito)
         titulo_l = str(titulo or "").strip()
@@ -99,9 +100,9 @@ class ServicioKanban:
                 """
                 INSERT INTO tablero_kanban (
                     ambito, titulo, detalle, columna, mes_referencia, prioridad,
-                    fecha_limite, contacto_id, documento_id, orden,
-                    archivado, fecha_archivado, creado_en
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?);
+                    fecha_limite, contacto_id, documento_id, registro_incompleto_id,
+                    orden, archivado, fecha_archivado, creado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?);
                 """,
                 (
                     ambito_l,
@@ -113,6 +114,7 @@ class ServicioKanban:
                     fecha_lim,
                     int(contacto_id) if contacto_id else None,
                     int(documento_id) if documento_id else None,
+                    int(registro_incompleto_id) if registro_incompleto_id else None,
                     nuevo_orden,
                     _ahora_iso(),
                 ),
@@ -208,10 +210,16 @@ class ServicioKanban:
         sql = """
             SELECT k.*,
                    c.nombre AS contacto_nombre,
-                   d.numero_correlativo AS documento_correlativo
+                   d.numero_correlativo AS documento_correlativo,
+                   rfi.completado AS incompleto_resuelto,
+                   rfi.monto AS incompleto_monto,
+                   rfi.codigo_moneda AS incompleto_moneda,
+                   rfi.tipo AS incompleto_tipo,
+                   rfi.fecha AS incompleto_fecha
             FROM tablero_kanban k
             LEFT JOIN contactos c ON c.id = k.contacto_id
             LEFT JOIN documentos d ON d.id = k.documento_id
+            LEFT JOIN registros_financieros_incompletos rfi ON rfi.id = k.registro_incompleto_id
             WHERE k.ambito = ? AND k.archivado = 0
         """
         parametros: list[Any] = [ambito_l]
@@ -287,10 +295,16 @@ class ServicioKanban:
         sql = """
             SELECT k.*,
                    c.nombre AS contacto_nombre,
-                   d.numero_correlativo AS documento_correlativo
+                   d.numero_correlativo AS documento_correlativo,
+                   rfi.completado AS incompleto_resuelto,
+                   rfi.monto AS incompleto_monto,
+                   rfi.codigo_moneda AS incompleto_moneda,
+                   rfi.tipo AS incompleto_tipo,
+                   rfi.fecha AS incompleto_fecha
             FROM tablero_kanban k
             LEFT JOIN contactos c ON c.id = k.contacto_id
             LEFT JOIN documentos d ON d.id = k.documento_id
+            LEFT JOIN registros_financieros_incompletos rfi ON rfi.id = k.registro_incompleto_id
             WHERE k.archivado = 1
         """
         parametros: list[Any] = []

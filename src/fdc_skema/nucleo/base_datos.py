@@ -24,7 +24,7 @@ SEIS_DECIMALES = Decimal("0.000001")
 FIRMA_SQLITE = b"SQLite format 3\x00"
 CLAVE_MONEDAS_SEMBRADAS = "monedas_sembradas"
 CLAVE_VERSION_ESQUEMA = "version_esquema"
-VERSION_ESQUEMA_ACTUAL = "5"
+VERSION_ESQUEMA_ACTUAL = "7"
 CLAVE_SECRETO_TOTP = "totp_secreto"
 CLAVE_TOTP_HABILITADO = "totp_habilitado"
 CLAVE_AJUSTES_COMPROMISOS = "agenda_ajustes_compromisos"
@@ -45,11 +45,13 @@ TABLAS_ESQUEMA = (
     "configuracion_segura",
     "documentos",
     "documentos_lineas",
+    "registros_financieros_incompletos",
     "tablero_kanban",
     "plantillas_personalizadas",
 )
 
 SENTENCIAS_PURGA_TABLAS: tuple[tuple[str, str], ...] = (
+    ("registros_financieros_incompletos", "DELETE FROM registros_financieros_incompletos;"),
     ("tablero_kanban", "DELETE FROM tablero_kanban;"),
     ("documentos_lineas", "DELETE FROM documentos_lineas;"),
     ("documentos", "DELETE FROM documentos;"),
@@ -80,6 +82,7 @@ CONSULTAS_CONTEO_ESQUEMA: tuple[tuple[str, str], ...] = (
     ("configuracion_segura", "SELECT COUNT(*) AS total FROM configuracion_segura;"),
     ("documentos", "SELECT COUNT(*) AS total FROM documentos;"),
     ("documentos_lineas", "SELECT COUNT(*) AS total FROM documentos_lineas;"),
+    ("registros_financieros_incompletos", "SELECT COUNT(*) AS total FROM registros_financieros_incompletos;"),
     ("tablero_kanban", "SELECT COUNT(*) AS total FROM tablero_kanban;"),
     ("plantillas_personalizadas", "SELECT COUNT(*) AS total FROM plantillas_personalizadas;"),
 )
@@ -236,6 +239,7 @@ CREATE TABLE IF NOT EXISTS categorias (
     codigo_moneda TEXT NOT NULL DEFAULT 'USD',
     frecuencia_recurrencia TEXT NOT NULL DEFAULT 'ninguna',
     mes_recurrencia INTEGER,
+    fechas_personalizadas TEXT NOT NULL DEFAULT '',
     UNIQUE(nombre, ambito, flujo)
 );
 
@@ -326,6 +330,9 @@ CREATE TABLE IF NOT EXISTS deudas (
     tasa_interes_anual TEXT NOT NULL DEFAULT '0.00',
     pago_minimo_mensual TEXT NOT NULL DEFAULT '0.00',
     dia_corte INTEGER,
+    frecuencia_recurrencia TEXT NOT NULL DEFAULT 'ninguna',
+    mes_recurrencia INTEGER,
+    fechas_personalizadas TEXT NOT NULL DEFAULT '',
     codigo_moneda TEXT NOT NULL DEFAULT 'USD',
     FOREIGN KEY (codigo_moneda) REFERENCES monedas(codigo)
 );
@@ -437,6 +444,24 @@ CREATE TABLE IF NOT EXISTS documentos_lineas (
 CREATE INDEX IF NOT EXISTS idx_documentos_lineas_doc
     ON documentos_lineas(documento_id);
 
+CREATE TABLE IF NOT EXISTS registros_financieros_incompletos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha TEXT NOT NULL,
+    tipo TEXT NOT NULL CHECK(tipo IN ('ingreso', 'gasto')),
+    ambito TEXT NOT NULL DEFAULT 'personal',
+    monto TEXT NOT NULL DEFAULT '0.00',
+    codigo_moneda TEXT NOT NULL DEFAULT 'USD',
+    destinatario_nota TEXT NOT NULL DEFAULT '',
+    medio_referencia TEXT NOT NULL DEFAULT '',
+    completado INTEGER NOT NULL DEFAULT 0,
+    movimiento_id INTEGER NULL REFERENCES movimientos(id) ON DELETE SET NULL,
+    tarjeta_kanban_id INTEGER NULL REFERENCES tablero_kanban(id) ON DELETE SET NULL,
+    creado_en TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reg_incompletos_estado
+    ON registros_financieros_incompletos(completado, ambito, fecha);
+
 CREATE TABLE IF NOT EXISTS tablero_kanban (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ambito TEXT NOT NULL,
@@ -448,6 +473,7 @@ CREATE TABLE IF NOT EXISTS tablero_kanban (
     fecha_limite TEXT NOT NULL DEFAULT '',
     contacto_id INTEGER NULL REFERENCES contactos(id) ON DELETE SET NULL,
     documento_id INTEGER NULL REFERENCES documentos(id) ON DELETE SET NULL,
+    registro_incompleto_id INTEGER NULL REFERENCES registros_financieros_incompletos(id) ON DELETE SET NULL,
     orden INTEGER NOT NULL DEFAULT 0,
     archivado INTEGER NOT NULL DEFAULT 0,
     fecha_archivado TEXT NOT NULL DEFAULT '',
@@ -732,6 +758,12 @@ class GestorBaseDatos:
                 ("codigo_moneda", "TEXT NOT NULL DEFAULT 'USD'"),
                 ("frecuencia_recurrencia", "TEXT NOT NULL DEFAULT 'ninguna'"),
                 ("mes_recurrencia", "INTEGER"),
+                ("fechas_personalizadas", "TEXT NOT NULL DEFAULT ''"),
+            ),
+            "deudas": (
+                ("frecuencia_recurrencia", "TEXT NOT NULL DEFAULT 'ninguna'"),
+                ("mes_recurrencia", "INTEGER"),
+                ("fechas_personalizadas", "TEXT NOT NULL DEFAULT ''"),
             ),
             "contactos": (
                 ("ambito", "TEXT NOT NULL DEFAULT 'negocio'"),
@@ -748,6 +780,12 @@ class GestorBaseDatos:
                     "INTEGER NULL REFERENCES plantillas_personalizadas(id) ON DELETE SET NULL",
                 ),
                 ("mostrar_precios", "INTEGER NOT NULL DEFAULT 1"),
+            ),
+            "tablero_kanban": (
+                (
+                    "registro_incompleto_id",
+                    "INTEGER NULL REFERENCES registros_financieros_incompletos(id) ON DELETE SET NULL",
+                ),
             ),
             "movimientos": (
                 ("fecha_pago", "TEXT DEFAULT ''"),
@@ -790,6 +828,15 @@ class GestorBaseDatos:
             SET frecuencia_recurrencia = 'mensual'
             WHERE dia_vencimiento IS NOT NULL
               AND dia_vencimiento > 0
+              AND (frecuencia_recurrencia = '' OR frecuencia_recurrencia = 'ninguna');
+            """
+        )
+        conexion.execute(
+            """
+            UPDATE deudas
+            SET frecuencia_recurrencia = 'mensual'
+            WHERE dia_corte IS NOT NULL
+              AND dia_corte > 0
               AND (frecuencia_recurrencia = '' OR frecuencia_recurrencia = 'ninguna');
             """
         )

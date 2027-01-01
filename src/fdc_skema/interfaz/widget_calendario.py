@@ -57,6 +57,12 @@ from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
     DialogoPosponerActividad,
 )
 from fdc_skema.interfaz.componentes.barra_actualizacion import BarraAvisoActualizacion
+from fdc_skema.interfaz.componentes.dialogo_completar_incompleto import (
+    DialogoCompletarRegistroIncompleto,
+)
+from fdc_skema.interfaz.componentes.panel_finanzas_widget import (
+    PanelFinanzasRapidoWidget,
+)
 from fdc_skema.interfaz.temas import (
     GestorTemas,
     PaletaAplicacion,
@@ -73,6 +79,7 @@ from fdc_skema.nucleo.servicio_agenda import (
     IndicadorDiaMes,
     ServicioAgenda,
 )
+from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
 RUTA_DBUS_GEOMETRIA = "/com/fdcautos/skema/Geometria"
 SERVICIO_KWIN = "org.kde.KWin"
@@ -381,6 +388,8 @@ class WidgetCalendarioEscritorio(QWidget):
         self.gestor_ajustes = gestor_ajustes
         self.gestor_temas = gestor_temas
         self.servicio_agenda = ServicioAgenda(gestor_bd)
+        self.servicio_finanzas = ServicioFinanzas(gestor_bd)
+        self._modo_panel_lateral: str = "itinerario"
 
         hoy = date.today()
         self._fecha_activa_obj: date = hoy
@@ -573,7 +582,41 @@ class WidgetCalendarioEscritorio(QWidget):
         fila_tit_it.addWidget(self.boton_cerrar_itinerario)
         diseno_der.addLayout(fila_tit_it)
 
-        diseno_der.addWidget(self._construir_captura_rapida())
+        fila_modos_lat = QHBoxLayout()
+        fila_modos_lat.setContentsMargins(0, 0, 0, 0)
+        fila_modos_lat.setSpacing(4)
+        self.btn_modo_itinerario = QPushButton("Itinerario")
+        self.btn_modo_itinerario.setCheckable(True)
+        self.btn_modo_itinerario.setChecked(True)
+        self.btn_modo_itinerario.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_modo_ingreso = QPushButton("+ Ingreso")
+        self.btn_modo_ingreso.setCheckable(True)
+        self.btn_modo_ingreso.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_modo_egreso = QPushButton("− Egreso")
+        self.btn_modo_egreso.setCheckable(True)
+        self.btn_modo_egreso.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_modo_itinerario.clicked.connect(
+            lambda: self._cambiar_modo_panel_lateral("itinerario")
+        )
+        self.btn_modo_ingreso.clicked.connect(
+            lambda: self._cambiar_modo_panel_lateral("ingreso")
+        )
+        self.btn_modo_egreso.clicked.connect(
+            lambda: self._cambiar_modo_panel_lateral("gasto")
+        )
+        fila_modos_lat.addWidget(self.btn_modo_itinerario, 1)
+        fila_modos_lat.addWidget(self.btn_modo_ingreso, 1)
+        fila_modos_lat.addWidget(self.btn_modo_egreso, 1)
+        diseno_der.addLayout(fila_modos_lat)
+
+        self.pila_panel_lateral = QStackedWidget()
+        self.pila_panel_lateral.setFrameShape(QFrame.Shape.NoFrame)
+
+        self.pagina_itinerario = QWidget()
+        lay_pag_it = QVBoxLayout(self.pagina_itinerario)
+        lay_pag_it.setContentsMargins(0, 0, 0, 0)
+        lay_pag_it.setSpacing(6)
+        lay_pag_it.addWidget(self._construir_captura_rapida())
 
         self.area_horaria = QScrollArea()
         self.area_horaria.setWidgetResizable(True)
@@ -585,7 +628,24 @@ class WidgetCalendarioEscritorio(QWidget):
         self.diseno_horario.setContentsMargins(0, 0, 4, 0)
         self.diseno_horario.setSpacing(4)
         self.area_horaria.setWidget(self.contenido_horario)
-        diseno_der.addWidget(self.area_horaria, 1)
+        lay_pag_it.addWidget(self.area_horaria, 1)
+
+        self.panel_finanzas_widget = PanelFinanzasRapidoWidget(
+            self.servicio_finanzas,
+            self.gestor_ajustes,
+            parent=self.pila_panel_lateral,
+        )
+        self.panel_finanzas_widget.registro_guardado.connect(self._notificar_cambio_agenda)
+        self.panel_finanzas_widget.volver_itinerario_solicitado.connect(
+            lambda: self._cambiar_modo_panel_lateral("itinerario")
+        )
+        self.panel_finanzas_widget.completar_incompleto_solicitado.connect(
+            self._abrir_dialogo_completar_incompleto
+        )
+
+        self.pila_panel_lateral.addWidget(self.pagina_itinerario)
+        self.pila_panel_lateral.addWidget(self.panel_finanzas_widget)
+        diseno_der.addWidget(self.pila_panel_lateral, 1)
 
         self.divisor_cuerpo.addWidget(self.panel_calendario)
         self.divisor_cuerpo.addWidget(self.panel_itinerario)
@@ -723,6 +783,9 @@ class WidgetCalendarioEscritorio(QWidget):
         self.cmb_rapido_tipo.addItem("Tarea", "tarea")
         self.cmb_rapido_tipo.addItem("Evento", "evento")
         self.cmb_rapido_tipo.addItem("Fecha", "fecha")
+        self.cmb_rapido_tipo.addItem("+ Ingreso", "ingreso")
+        self.cmb_rapido_tipo.addItem("− Egreso", "gasto")
+        self.cmb_rapido_tipo.currentIndexChanged.connect(self._al_cambiar_tipo_rapido)
         self.ed_rapido_titulo = QLineEdit()
         self.ed_rapido_titulo.setPlaceholderText("Nueva actividad…")
         self.ed_rapido_titulo.returnPressed.connect(self._crear_entrada_rapida)
@@ -1477,6 +1540,10 @@ class WidgetCalendarioEscritorio(QWidget):
         self.boton_ambito_negocio.setToolTip(f"Abrir {etiqueta_negocio} (Ctrl+Alt+2)")
         self.boton_ambito_personal.setVisible(activos in ("solo_personal", "personal_negocio"))
         self.boton_ambito_negocio.setVisible(activos in ("solo_negocio", "personal_negocio"))
+        if hasattr(self, "panel_finanzas_widget") and self._modo_panel_lateral in ("ingreso", "gasto"):
+            self.panel_finanzas_widget.configurar_modo(
+                self._modo_panel_lateral, self._fecha_activa_obj
+            )
 
     def _reconstruir_menu_paneles(self) -> None:
         self._actualizar_botones_ambitos()
@@ -1734,7 +1801,53 @@ class WidgetCalendarioEscritorio(QWidget):
                 lambda a=ancho_objetivo: self._ajustar_en_kwin_wayland("expandir", a),
             )
 
+    def _al_cambiar_tipo_rapido(self) -> None:
+        tipo = str(self.cmb_rapido_tipo.currentData() or "tarea")
+        if tipo not in ("ingreso", "gasto"):
+            return
+        self.cmb_rapido_tipo.blockSignals(True)
+        self.cmb_rapido_tipo.setCurrentIndex(0)
+        self.cmb_rapido_tipo.blockSignals(False)
+        self._cambiar_modo_panel_lateral(tipo)
+
+    def _cambiar_modo_panel_lateral(self, modo: str) -> None:
+        modo_norm = modo if modo in ("itinerario", "ingreso", "gasto") else "itinerario"
+        self._modo_panel_lateral = modo_norm
+        self.btn_modo_itinerario.setChecked(modo_norm == "itinerario")
+        self.btn_modo_ingreso.setChecked(modo_norm == "ingreso")
+        self.btn_modo_egreso.setChecked(modo_norm == "gasto")
+        fecha_txt = self._fecha_activa_obj.strftime("%d/%m/%Y")
+        if modo_norm == "itinerario":
+            self.pila_panel_lateral.setCurrentIndex(0)
+            self.etiqueta_itinerario.setText(f"Itinerario · {fecha_txt}")
+            self._cargar_itinerario_dia()
+        else:
+            self.pila_panel_lateral.setCurrentIndex(1)
+            prefijo = "Ingreso" if modo_norm == "ingreso" else "Egreso"
+            self.etiqueta_itinerario.setText(f"{prefijo} · {fecha_txt}")
+            self.panel_finanzas_widget.configurar_modo(modo_norm, self._fecha_activa_obj)
+            self.panel_finanzas_widget.enfocar_entrada()
+
+    def _abrir_dialogo_completar_incompleto(self, id_registro: int) -> None:
+        dialogo = DialogoCompletarRegistroIncompleto(
+            self.servicio_finanzas,
+            id_registro=id_registro,
+            gestor_ajustes=self.gestor_ajustes,
+            parent=self,
+        )
+        if dialogo.exec() == DialogoCompletarRegistroIncompleto.DialogCode.Accepted:
+            self._notificar_cambio_agenda()
+
     def _cargar_itinerario_dia(self) -> None:
+        if self._modo_panel_lateral in ("ingreso", "gasto"):
+            prefijo = "Ingreso" if self._modo_panel_lateral == "ingreso" else "Egreso"
+            self.etiqueta_itinerario.setText(
+                f"{prefijo} · {self._fecha_activa_obj.strftime('%d/%m/%Y')}"
+            )
+            self.panel_finanzas_widget.configurar_modo(
+                self._modo_panel_lateral, self._fecha_activa_obj
+            )
+            return
         self.etiqueta_itinerario.setText(f"Itinerario · {self._fecha_activa_obj.strftime('%d/%m/%Y')}")
         self._limpiar_horario()
 
@@ -1787,7 +1900,12 @@ class WidgetCalendarioEscritorio(QWidget):
         obtener_gestor_idioma().aplicar_a_widget(self)
 
     def _construir_item_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> QWidget:
-        texto_btn = "✓ Liquidar" if comp.origen == "movimiento_pendiente" else "✓ Listo"
+        if comp.origen == "registro_incompleto":
+            texto_btn = "✓ Completar cuenta"
+        elif comp.origen == "movimiento_pendiente":
+            texto_btn = "✓ Liquidar"
+        else:
+            texto_btn = "✓ Listo"
         barra_hover = BarraAccionesHoverAgenda(
             completado=False,
             texto_completar=texto_btn,
@@ -1962,6 +2080,9 @@ class WidgetCalendarioEscritorio(QWidget):
             return
 
     def _completar_compromiso_itinerario(self, comp: CompromisoFinancieroDia) -> None:
+        if comp.origen == "registro_incompleto":
+            self._abrir_dialogo_completar_incompleto(comp.id_referencia)
+            return
         try:
             self.servicio_agenda.completar_compromiso_dia(comp, self._fecha_activa_obj)
             self._notificar_cambio_agenda()

@@ -47,6 +47,9 @@ from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
     DialogoPosponerActividad,
 )
 from fdc_skema.interfaz.componentes.barra_actualizacion import BarraAvisoActualizacion
+from fdc_skema.interfaz.componentes.dialogo_completar_incompleto import (
+    DialogoCompletarRegistroIncompleto,
+)
 from fdc_skema.interfaz.componentes.identidad_perfil import WidgetIdentidadAmbito
 from fdc_skema.interfaz.componentes.lienzo_cuaderno import LienzoCuaderno
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import BarraVisorTasas
@@ -104,7 +107,12 @@ class _TarjetaCompromisoDia(QFrame):
         etiqueta.setWordWrap(True)
         diseno.addWidget(etiqueta)
 
-        texto_btn = "✓ Liquidar" if compromiso.origen == "movimiento_pendiente" else "✓ Listo"
+        if compromiso.origen == "registro_incompleto":
+            texto_btn = "✓ Completar cuenta"
+        elif compromiso.origen == "movimiento_pendiente":
+            texto_btn = "✓ Liquidar"
+        else:
+            texto_btn = "✓ Listo"
         self.barra_hover = BarraAccionesHoverAgenda(
             completado=False,
             texto_completar=texto_btn,
@@ -1174,6 +1182,16 @@ class VentanaEspacioTrabajo(QWidget):
             return
 
     def _completar_compromiso_panel(self, comp: CompromisoFinancieroDia) -> None:
+        if comp.origen == "registro_incompleto":
+            dialogo = DialogoCompletarRegistroIncompleto(
+                self.servicio_finanzas,
+                id_registro=comp.id_referencia,
+                gestor_ajustes=self.gestor_ajustes,
+                parent=self,
+            )
+            if dialogo.exec() == DialogoCompletarRegistroIncompleto.DialogCode.Accepted:
+                self._notificar_cambio_agenda_panel()
+            return
         try:
             self.servicio_agenda.completar_compromiso_dia(comp, self._fecha_actual())
             self._notificar_cambio_agenda_panel()

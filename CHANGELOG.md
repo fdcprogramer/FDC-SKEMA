@@ -1,5 +1,37 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.2.3] — 2027-01-01
+
+Agendamiento flexible por **cuotas y fechas personalizadas** (`1..120` cuotas), **captura financiera rápida (`+ Ingreso` / `− Egreso`) en el widget flotante** con seguimiento automático de **actividades sin cuenta en Kanban → Asuntos Pendientes**, conversión **multimoneda exacta** al completar registros pendientes y **correcciones integrales de la auditoría línea a línea con `masterpython`**.
+
+### Novedades y mejoras
+- **Agendamiento flexible unificado (`SQLite v6`):**
+  - Soporte para **Fecha fija única**, **Frecuencia constante** (incluyendo **`Todos los 1.º de cada mes`** y **`Todos los últimos de cada mes (fin de mes)`**) y **`Personalizado`** (`DialogoFechasCuotasPersonalizadas` para `1..120` cuotas con fechas arbitrarias y montos opcionales repartidos en `Decimal` exacto).
+  - Integrado en **Categorías**, **Deudas**, **Configuración**, **Movimientos** (`SelectorProgramacionMovimiento`), **DialogoMovimientoCuenta**, **ServicioAgenda** y **Resumen Financiero**.
+- **Captura financiera rápida en el widget flotante (`SQLite v7`):**
+  - Nuevo panel lateral compacto **`PanelFinanzasRapidoWidget`** con conmutador **`Itinerario` | `+ Ingreso` | `− Egreso`** (y accesos directos desde el combo de tipo) dentro de `QScrollArea`, conservando intacto el `height()` del widget.
+  - Se adapta automáticamente a `ambitos_activos` (`solo_personal`, `solo_negocio` o selector explícito `Personal` / `<Negocio>`), refrescándose en vivo al cambiar la configuración.
+  - Primera opción fija en cuenta afectada: **`⏳ Pendiente definir cuenta (completar luego)`**. Si se guarda sin cuenta, no altera ningún saldo: se almacena cifrado en RAM (`registros_financieros_incompletos`), aparece como pendiente en **Agenda / Espacio de Trabajo**, alerta en **Resumen Financiero** y **Movimientos**, y crea automáticamente una tarjeta de prioridad alta en **Kanban → Asuntos Pendientes** con botón **`Completar cuenta…`**.
+  - Al asignar la cuenta desde **`DialogoCompletarRegistroIncompleto`** (con soporte de **`+ Nueva cuenta`** rápida y **tasa de cambio multimoneda**), se asienta el movimiento real atómicamente, se actualiza el saldo exacto y la tarjeta Kanban pasa automáticamente a **`Terminadas` / `Terminado`**.
+- **Correcciones y limpieza integral (Auditoría línea a línea `masterpython`):**
+  - Corregida regresión en `DialogoMovimientoCuenta` al alternar `+ Ingreso` / `− Egreso` con programación múltiple activa (evita dejar `selector_estado` vacío o con señales bloqueadas).
+  - Cálculo y aplicación automática de **`tasa_cambio`** multimoneda en captura rápida y completado de registros incompletos (`calcular_tasa_hacia_moneda_cuenta`).
+  - Limpieza segura de ciclo de vida `QProcess` (`kill` + `waitForFinished(300)` + `deleteLater`) y separador `--` al invocar `spd-say` en `MotorTTS`.
+  - Renombrado `calcular_balance_impuestos` → `calcular_saldo_impuestos` (`0` hallazgos `medium` en `masterpython`), eliminadas las `9` claves duplicadas en `traducciones_en.py` y limpiados imports/variables sin uso y reglas `ruff` en `generar_sitio_documentacion.py`.
+
+### Verificación
+- `masterpython`: `CPython 3.13 errores=0`, `Floor Guard=PASS`, `0` código muerto, `0` duplicados AST, `0` fugas de recursos, `0` hallazgos `medium` y complejidad reducida a `52`.
+- Suite completa: `12/12` pruebas de núcleo/bóveda (incluyendo simulación de flujo completo `FDCSKEMA2`, cuotas y `USD → VES @ 950.00`) y `16/16` pruebas UI offscreen.
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.2.3_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.2.3-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.2.3-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.2.3-py3-none-any.whl` y `fdc_skema-0.2.3.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.2.2] — 2026-12-31
 
 Formularios diferenciados por flujo contable (**`+ Ingreso / Cobro`**, **`− Egreso / Salida`** y **`⇄ Transferencia`**), botones directos para sumar ingresos o registrar egresos desde cualquier vista de cuentas sin editar la cuenta completa, y **endurecimiento criptográfico y limpieza integral auditada con `masterpython`**.

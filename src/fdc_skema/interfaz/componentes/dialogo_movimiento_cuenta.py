@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from PySide6.QtCore import QDate, Qt
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorProgramacionMovimiento
 from fdc_skema.nucleo.base_datos import (
     convertir_tasa_decimal,
     formatear_monto_contable,
@@ -115,6 +117,8 @@ class DialogoMovimientoCuenta(QDialog):
         self.campo_fecha = QDateEdit(QDate.currentDate())
         self.campo_fecha.setCalendarPopup(True)
         self.campo_fecha.setDisplayFormat("yyyy-MM-dd")
+        self.lbl_programacion = QLabel("Modalidad de agenda:")
+        self.selector_programacion = SelectorProgramacionMovimiento()
 
         self.lbl_monto = QLabel("Monto recibido:")
         self.campo_monto = CampoMontoContable(decimales=dec)
@@ -158,6 +162,7 @@ class DialogoMovimientoCuenta(QDialog):
 
         formulario.addRow(self.lbl_cuenta, self.selector_cuenta)
         formulario.addRow(self.lbl_fecha, self.campo_fecha)
+        formulario.addRow(self.lbl_programacion, self.selector_programacion)
         formulario.addRow(self.lbl_monto, self.campo_monto)
         formulario.addRow("Divisa / Tasa de cambio:", fila_divisa)
         formulario.addRow(self.lbl_estado, self.selector_estado)
@@ -187,6 +192,16 @@ class DialogoMovimientoCuenta(QDialog):
         self.selector_moneda.currentIndexChanged.connect(self._actualizar_impacto_saldo)
         self.campo_tasa.textChanged.connect(self._actualizar_impacto_saldo)
         self.campo_monto.valor_cambiado.connect(lambda _v: self._actualizar_impacto_saldo())
+        self.selector_programacion.establecer_proveedores(
+            lambda: self.campo_monto.valor_decimal(),
+            lambda: date(
+                self.campo_fecha.date().year(),
+                self.campo_fecha.date().month(),
+                self.campo_fecha.date().day(),
+            ),
+        )
+        self.selector_programacion.programacion_cambiada.connect(self._actualizar_texto_boton_confirmar)
+        self.selector_programacion.programacion_cambiada.connect(self._actualizar_impacto_saldo)
         self.boton_nueva_categoria.clicked.connect(self._crear_categoria_rapida)
         self.boton_cancelar.clicked.connect(self.reject)
         self.boton_confirmar.clicked.connect(self.registrar)
@@ -358,6 +373,9 @@ class DialogoMovimientoCuenta(QDialog):
     def _actualizar_texto_boton_confirmar(self) -> None:
         es_ingreso = self._tipo_activo == "ingreso"
         es_pagado = str(self.selector_estado.currentData() or "pagado") == "pagado"
+        if self.selector_programacion.es_multiple():
+            self.boton_confirmar.setText("Agendar cuotas / pagos")
+            return
         if es_ingreso:
             texto = "+ Sumar ingreso a la cuenta" if es_pagado else "Registrar cuenta por cobrar"
         else:
@@ -400,6 +418,14 @@ class DialogoMovimientoCuenta(QDialog):
         actual_txt = _formatear_dinero_local(saldo_actual, simbolo)
         es_ingreso = self._tipo_activo == "ingreso"
         es_pagado = str(self.selector_estado.currentData() or "pagado") == "pagado"
+        if self.selector_programacion.es_multiple():
+            cuotas = self.selector_programacion.obtener_cuotas()
+            if cuotas:
+                self.etiqueta_impacto_saldo.setText(
+                    f"Saldo actual: {actual_txt} · Se agendarán {len(cuotas)} pago(s) "
+                    f"({cuotas[0]['fecha']} → {cuotas[-1]['fecha']})"
+                )
+                return
         if not es_pagado:
             cola = "por cobrar" if es_ingreso else "por pagar"
             self.etiqueta_impacto_saldo.setText(
@@ -457,22 +483,35 @@ class DialogoMovimientoCuenta(QDialog):
             return None
         id_cuenta = int(cid)
         moneda_sel = self.selector_moneda.currentData()
+        datos_mov: dict[str, object] = {
+            "fecha": self.campo_fecha.date().toString("yyyy-MM-dd"),
+            "tipo": self._tipo_activo,
+            "id_cuenta_origen": id_cuenta,
+            "monto": self.campo_monto.texto_canonico(),
+            "ambito": self._ambito_cuenta_actual(),
+            "estado_pago": str(self.selector_estado.currentData() or "pagado"),
+            "id_categoria": self.selector_categoria.currentData(),
+            "id_contacto": self.selector_contacto.currentData(),
+            "codigo_moneda": str(moneda_sel) if moneda_sel else None,
+            "tasa_cambio": self.campo_tasa.text().strip() or "1.00",
+            "medio_pago": self.campo_medio.text().strip(),
+            "referencia": self.campo_referencia.text().strip(),
+            "descripcion": self.campo_descripcion.text().strip(),
+        }
         try:
-            nuevo_id = self.servicio_finanzas.agregar_movimiento(
-                fecha=self.campo_fecha.date().toString("yyyy-MM-dd"),
-                tipo=self._tipo_activo,
-                id_cuenta_origen=id_cuenta,
-                monto=self.campo_monto.texto_canonico(),
-                ambito=self._ambito_cuenta_actual(),
-                estado_pago=str(self.selector_estado.currentData() or "pagado"),
-                id_categoria=self.selector_categoria.currentData(),
-                id_contacto=self.selector_contacto.currentData(),
-                codigo_moneda=str(moneda_sel) if moneda_sel else None,
-                tasa_cambio=self.campo_tasa.text().strip() or "1.00",
-                medio_pago=self.campo_medio.text().strip(),
-                referencia=self.campo_referencia.text().strip(),
-                descripcion=self.campo_descripcion.text().strip(),
-            )
+            if self.selector_programacion.es_multiple():
+                cuotas = self.selector_programacion.obtener_cuotas()
+                if not cuotas:
+                    QMessageBox.warning(
+                        self,
+                        "FDC-SKEMA",
+                        "Configura al menos una cuota con su fecha en el plan personalizado.",
+                    )
+                    return None
+                ids_creados = self.servicio_finanzas.agregar_movimientos_programados(datos_mov, cuotas)
+                nuevo_id = ids_creados[0] if ids_creados else None
+            else:
+                nuevo_id = self.servicio_finanzas.agregar_movimiento(**datos_mov)
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
             return None

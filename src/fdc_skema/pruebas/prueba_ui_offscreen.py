@@ -21,7 +21,6 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSplitter, QTab
 
 from fdc_skema import asegurar_desktop_file, sincronizar_autostart_escritorio
 from fdc_skema.interfaz.componentes.acciones_agenda_hover import (
-    BarraAccionesHoverAgenda,
     DialogoPosponerActividad,
 )
 from fdc_skema.interfaz.componentes.calculadora_contable import evaluar_expresion_contable
@@ -51,7 +50,6 @@ from fdc_skema.interfaz.ventana_espacio_trabajo import (
 )
 from fdc_skema.interfaz.widget_calendario import (
     WidgetCalendarioEscritorio,
-    _CeldaDiaCalendario,
     _ContenedorItemItinerario,
     calcular_geometria_en_pantalla,
 )
@@ -2461,8 +2459,275 @@ def main() -> None:
             "Faltan botones + Ingreso / − Egreso o la columna Saldo actual en las áreas de cuentas.",
         )
 
+        # Validación de DialogoFechasCuotasPersonalizadas, SelectorRecurrenciaCategoria y cuotas en UI
+        from fdc_skema.interfaz.componentes.dialogo_cuotas_personalizadas import (
+            DialogoFechasCuotasPersonalizadas,
+        )
+        from fdc_skema.interfaz.componentes.selector_recurrencia import (
+            SelectorRecurrenciaCategoria,
+        )
+
+        dlg_cuotas = DialogoFechasCuotasPersonalizadas(
+            monto_referencia=Decimal("600.00"),
+        )
+        dlg_cuotas.spin_cantidad.setValue(6)
+        dlg_cuotas._repartir_monto_total()
+        dlg_cuotas._validar_y_aceptar()
+        cuotas_6 = dlg_cuotas.obtener_cuotas()
+        _asegurar(
+            len(cuotas_6) == 6
+            and sum((Decimal(str(c["monto"])) for c in cuotas_6), Decimal("0.00")) == Decimal("600.00"),
+            "DialogoFechasCuotasPersonalizadas no repartió 600.00 en 6 cuotas exactas.",
+        )
+
+        sel_prog = SelectorRecurrenciaCategoria()
+        sel_prog.establecer_recurrencia("mensual", 31)
+        _asegurar(
+            sel_prog.obtener_programacion() == ("mensual", 31, None, ""),
+            "SelectorRecurrenciaCategoria no preservó opción 'Todos los últimos de cada mes' (31).",
+        )
+        sel_prog.establecer_recurrencia("personalizado", None, None, dlg_cuotas.obtener_json_cuotas())
+        frec_p, dia_p, mes_p, json_p = sel_prog.obtener_programacion()
+        _asegurar(
+            frec_p == "personalizado" and dia_p is None and mes_p is None and "20" in json_p,
+            "SelectorRecurrenciaCategoria no cargó el plan personalizado de 6 cuotas.",
+        )
+        _asegurar(
+            sel_prog.chk_personalizado.isChecked() and "6 cuotas" in sel_prog.boton_editar_cuotas.text(),
+            "El botón de cuotas no mostró el resumen '6 cuotas'.",
+        )
+
+        # Deuda con 6 cuotas personalizadas en VistaPatrimonioDeudas
+        vista_pat = ventana.vista_patrimonio
+        vista_pat.refrescar_datos("personal")
+        vista_pat.deuda_nombre.setText("Curso 6 cuotas")
+        vista_pat.deuda_saldo.establecer_valor("600.00")
+        vista_pat.deuda_minimo.establecer_valor("100.00")
+        vista_pat.deuda_programacion.establecer_recurrencia(
+            "personalizado", None, None, dlg_cuotas.obtener_json_cuotas()
+        )
+        vista_pat._crear_deuda()
+        _asegurar(
+            vista_pat.tabla_deudas.columnCount() == 8
+            and any(
+                vista_pat.tabla_deudas.item(r, 1).text() == "Curso 6 cuotas"
+                and "6 cuotas" in vista_pat.tabla_deudas.item(r, 7).text()
+                for r in range(vista_pat.tabla_deudas.rowCount())
+            ),
+            "VistaPatrimonioDeudas no registró ni mostró la deuda con 6 cuotas personalizadas.",
+        )
+
+        # Gasto programado en 4 cuotas personalizadas desde VistaMovimientos
+        vista_mov = ventana.vista_movimientos
+        vista_mov._seleccionar_tipo("gasto")
+        vista_mov.selector_cuenta_origen.setCurrentIndex(
+            max(0, vista_mov.selector_cuenta_origen.findData(id_cta_per))
+        )
+        vista_mov.campo_monto.establecer_valor("50.00")
+        vista_mov.campo_descripcion.setText("Seguro UI cuotas")
+        cuotas_4 = [
+            {"cuota": i, "fecha": f"2027-0{i}-10", "monto": "50.00"}
+            for i in range(1, 5)
+        ]
+        vista_mov.selector_programacion.establecer_cuotas_personalizadas(cuotas_4)
+        vista_mov._guardar()
+        movs_seguro = [
+            m for m in sf.listar_movimientos({"ambito": "personal"})
+            if "Seguro UI cuotas" in str(m["descripcion"] or "")
+        ]
+        _asegurar(
+            len(movs_seguro) == 4
+            and all(m["cuotas_totales"] == 4 for m in movs_seguro),
+            f"VistaMovimientos debió crear 4 cuotas de 'Seguro UI cuotas', creó {len(movs_seguro)}.",
+        )
+
+        # Captura financiera rápida en WidgetCalendarioEscritorio + registros incompletos
+        from fdc_skema.interfaz.componentes.dialogo_completar_incompleto import (
+            DialogoCompletarRegistroIncompleto,
+        )
+
+        widget_rap = WidgetCalendarioEscritorio(gestor_bd, ajustes, gestor_temas=gestor_temas)
+        widget_rap.show()
+        _procesar_eventos(app)
+        widget_rap._mostrar_itinerario_lateral()
+        _procesar_eventos(app)
+        alto_fijo_widget = widget_rap.height()
+
+        # Verificar los 3 modos de ambitos_activos
+        ajustes.ambitos_activos = "solo_personal"
+        widget_rap._cambiar_modo_panel_lateral("gasto")
+        _procesar_eventos(app)
+        _asegurar(
+            widget_rap.height() == alto_fijo_widget
+            and widget_rap.panel_finanzas_widget.cmb_seccion.isHidden()
+            and widget_rap.panel_finanzas_widget.lbl_seccion_fija.text() == "Gasto Personal",
+            "En solo_personal el panel rápido debe fijar Gasto Personal sin alterar height().",
+        )
+
+        ajustes.ambitos_activos = "solo_negocio"
+        widget_rap._cambiar_modo_panel_lateral("ingreso")
+        _procesar_eventos(app)
+        _asegurar(
+            widget_rap.height() == alto_fijo_widget
+            and widget_rap.panel_finanzas_widget.cmb_seccion.isHidden()
+            and widget_rap.panel_finanzas_widget.lbl_seccion_fija.text().startswith("Ingreso de "),
+            "En solo_negocio el panel rápido debe fijar Ingreso de <Negocio> sin alterar height().",
+        )
+
+        ajustes.ambitos_activos = "personal_negocio"
+        widget_rap._cambiar_modo_panel_lateral("gasto")
+        _procesar_eventos(app)
+        _asegurar(
+            widget_rap.height() == alto_fijo_widget
+            and not widget_rap.panel_finanzas_widget.cmb_seccion.isHidden()
+            and widget_rap.panel_finanzas_widget.cmb_seccion.count() == 2,
+            "En personal_negocio el panel rápido debe mostrar selector dual sin alterar height().",
+        )
+
+        # Guardar egreso de 30.00 sin cuenta desde el widget
+        pfw = widget_rap.panel_finanzas_widget
+        pfw.cmb_seccion.setCurrentIndex(pfw.cmb_seccion.findData("personal"))
+        pfw.cmb_cuenta.setCurrentIndex(0)
+        _asegurar(
+            pfw.cmb_cuenta.currentData() is None,
+            "La primera opción del selector de cuenta en el widget debe ser pendiente (None).",
+        )
+        pfw.campo_monto.establecer_valor("30.00")
+        pfw.ed_nota.setText("Pago técnico widget UI")
+        pfw.btn_guardar.click()
+        _procesar_eventos(app)
+
+        _asegurar(
+            sf.contar_registros_incompletos("personal") == 1,
+            "Guardar sin cuenta desde el widget debe crear 1 registro financiero incompleto.",
+        )
+
+        ventana.vista_tablero.refrescar_datos("personal")
+        _asegurar(
+            any(
+                "sin cuenta asignada: 1" in ventana.vista_tablero.lista_alertas.item(i).text().lower()
+                for i in range(ventana.vista_tablero.lista_alertas.count())
+            ),
+            "VistaTablero debe mostrar la alerta de actividad financiera sin cuenta asignada.",
+        )
+
+        vista_mov.refrescar_datos("personal")
+        _asegurar(
+            not vista_mov.marco_incompletos.isHidden(),
+            "VistaMovimientos debe mostrar el banner de registros incompletos pendientes.",
+        )
+
+        ventana.vista_kanban.refrescar_datos("personal")
+        from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+        sk_ui = ServicioKanban(gestor_bd)
+        inc_rows = sf.listar_registros_incompletos(ambito="personal", solo_pendientes=True)
+        id_inc_ui = int(inc_rows[0]["id"])
+        dlg_comp = DialogoCompletarRegistroIncompleto(sf, id_inc_ui, gestor_ajustes=ajustes)
+        idx_c = dlg_comp.cmb_cuenta.findData(id_cta_per)
+        _asegurar(idx_c >= 0, "DialogoCompletarRegistroIncompleto no listó la cuenta personal.")
+        dlg_comp.cmb_cuenta.setCurrentIndex(idx_c)
+        dlg_comp._confirmar()
+        _procesar_eventos(app)
+        _asegurar(
+            dlg_comp.movimiento_creado_id is not None
+            and sf.contar_registros_incompletos("personal") == 0,
+            "DialogoCompletarRegistroIncompleto debió completar el registro pendiente.",
+        )
+        vista_mov.refrescar_datos("personal")
+        _asegurar(
+            vista_mov.marco_incompletos.isHidden(),
+            "El banner de registros incompletos debe ocultarse tras completar la cuenta.",
+        )
+        tarjetas_ui_fin = [
+            t for t in sk_ui.listar_tarjetas_activas("personal")
+            if int(t.get("registro_incompleto_id") or 0) == id_inc_ui
+        ]
+        _asegurar(
+            len(tarjetas_ui_fin) == 1 and tarjetas_ui_fin[0]["columna"] == "terminadas",
+            "La tarjeta Kanban del registro completado debió pasar a 'terminadas'.",
+        )
+        widget_rap.close()
+
         print("OK [15/15]: v0.2.0 UI offscreen (5x5 plantillas, impresión, Kanban+Archivo, Voz HUD, Actualizaciones y Web/SEO).")
-        print("EXITO TOTAL: 15/15 bloques de la prueba UI offscreen aprobados.")
+
+        # Bloque 16/16: Simulación de flujo completo + regresión DialogoMovimientoCuenta múltiple + USD->VES
+        ajustes.cache_tasas_mundiales = {"USD": "1.00", "VES": "950.00"}
+        sf.agregar_moneda("VES", "Bolívar", "Bs.", "0.00105263", es_principal=False)
+        id_cta_ves_ui = sf.agregar_cuenta("Banco Mercantil UI", "banco", "personal", "VES", "100000.00")
+
+        # Regresión: alternar + Ingreso / − Egreso con programación múltiple activa en DialogoMovimientoCuenta
+        dlg_multi = DialogoMovimientoCuenta(sf, ambito="personal", id_cuenta_inicial=id_cta_per, tipo_inicial="gasto")
+        dlg_multi.selector_programacion.combo_modalidad.setCurrentIndex(
+            dlg_multi.selector_programacion.combo_modalidad.findData("constante")
+        )
+        dlg_multi.selector_programacion.spin_pagos.setValue(3)
+        dlg_multi._establecer_modo("ingreso")
+        _asegurar(
+            dlg_multi.selector_estado.count() == 2
+            and not dlg_multi.selector_estado.signalsBlocked()
+            and "#10B981" in dlg_multi.marco_impacto.styleSheet()
+            and dlg_multi.boton_confirmar.text() == "Agendar cuotas / pagos",
+            "Regresión en DialogoMovimientoCuenta: _establecer_modo('ingreso') con cuotas dejó estado/estilo roto.",
+        )
+        dlg_multi._establecer_modo("gasto")
+        _asegurar(
+            dlg_multi.selector_estado.count() == 2
+            and not dlg_multi.selector_estado.signalsBlocked()
+            and "#EF4444" in dlg_multi.marco_impacto.styleSheet()
+            and dlg_multi.boton_confirmar.text() == "Agendar cuotas / pagos",
+            "Regresión en DialogoMovimientoCuenta: _establecer_modo('gasto') con cuotas dejó estado/estilo roto.",
+        )
+        dlg_multi.campo_monto.establecer_valor("15.00")
+        dlg_multi.campo_descripcion.setText("Cuota regresion multi")
+        _asegurar(
+            dlg_multi.registrar() is not None,
+            "DialogoMovimientoCuenta con programación múltiple no registró las cuotas.",
+        )
+
+        # Flujo Widget -> gasto 30 USD sin cuenta -> DialogoCompletarRegistroIncompleto en VES (tasa 950)
+        widget_sim = WidgetCalendarioEscritorio(gestor_bd, ajustes, gestor_temas=gestor_temas)
+        widget_sim.show()
+        _procesar_eventos(app)
+        widget_sim._mostrar_itinerario_lateral()
+        alto_sim = widget_sim.height()
+        widget_sim._cambiar_modo_panel_lateral("gasto")
+        _procesar_eventos(app)
+        _asegurar(widget_sim.height() == alto_sim, "El widget cambió height() al abrir − Egreso.")
+        pfw_s = widget_sim.panel_finanzas_widget
+        pfw_s.cmb_seccion.setCurrentIndex(pfw_s.cmb_seccion.findData("personal"))
+        idx_usd_s = pfw_s.cmb_moneda.findData("USD")
+        if idx_usd_s >= 0:
+            pfw_s.cmb_moneda.setCurrentIndex(idx_usd_s)
+        pfw_s.cmb_cuenta.setCurrentIndex(0)
+        pfw_s.campo_monto.establecer_valor("30.00")
+        pfw_s.ed_nota.setText("Técnico aire UI")
+        pfw_s.btn_guardar.click()
+        _procesar_eventos(app)
+
+        pend_ui = sf.listar_registros_incompletos(ambito="personal", solo_pendientes=True)
+        _asegurar(len(pend_ui) == 1, "Debe existir 1 registro incompleto tras guardar sin cuenta en simulación.")
+        id_inc_s = int(pend_ui[0]["id"])
+        dlg_c_ves = DialogoCompletarRegistroIncompleto(sf, id_inc_s, gestor_ajustes=ajustes)
+        idx_ves_s = dlg_c_ves.cmb_cuenta.findData(id_cta_ves_ui)
+        _asegurar(idx_ves_s >= 0, "No apareció la cuenta VES en DialogoCompletarRegistroIncompleto.")
+        dlg_c_ves.cmb_cuenta.setCurrentIndex(idx_ves_s)
+        _procesar_eventos(app)
+        _asegurar(
+            not dlg_c_ves.lbl_tasa.isHidden() and not dlg_c_ves.cont_tasa.isHidden(),
+            "Al elegir una cuenta en distinta divisa debe mostrarse el campo de tasa de cambio.",
+        )
+        dlg_c_ves.ed_tasa.setText("950.00")
+        dlg_c_ves._confirmar()
+        _procesar_eventos(app)
+        _asegurar(
+            sf.calcular_saldo_cuenta(id_cta_ves_ui) == Decimal("71500.00"),
+            f"Saldo VES tras 30 USD @ 950 debió ser 71500.00 y dio {sf.calcular_saldo_cuenta(id_cta_ves_ui)}.",
+        )
+        widget_sim.close()
+
+        print("OK [16/16]: simulación integral UI (regresión DialogoMovimientoCuenta múltiple + Widget→Kanban→VES@950).")
+        print("EXITO TOTAL: 16/16 bloques de la prueba UI offscreen aprobados.")
     finally:
         if gestor_bd is not None and gestor_bd.boveda_desbloqueada:
             gestor_bd.bloquear_boveda()

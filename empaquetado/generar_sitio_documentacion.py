@@ -226,11 +226,7 @@ def formatear_en_linea(texto: str) -> str:
 
 
 def dividir_celdas_tabla(linea: str) -> list[str]:
-    limpia = linea.strip()
-    if limpia.startswith("|"):
-        limpia = limpia[1:]
-    if limpia.endswith("|"):
-        limpia = limpia[:-1]
+    limpia = linea.strip().removeprefix("|").removesuffix("|")
     return [celda.strip() for celda in limpia.split("|")]
 
 
@@ -345,9 +341,7 @@ def convertir_markdown_a_html(markdown: str) -> str:
             actual = lineas[i].strip()
             if (
                 not actual
-                or actual.startswith("```")
-                or actual.startswith("#")
-                or actual.startswith(">")
+                or actual.startswith(("```", "#", ">"))
                 or re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", actual)
                 or re.match(r"^[-*+]\s+", actual)
                 or re.match(r"^\d+\.\s+", actual)

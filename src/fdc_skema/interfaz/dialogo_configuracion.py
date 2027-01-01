@@ -521,12 +521,15 @@ class DialogoConfiguracion(QDialog):
         fila_cat_mp.addWidget(ed_cat_presup, 1)
 
         sel_cat_recurrencia = SelectorRecurrenciaCategoria()
+        sel_cat_recurrencia.establecer_proveedor_monto_referencia(
+            lambda: ed_cat_presup.valor_decimal()
+        )
 
         form_cat.addRow("Sugerencia rápida:", cmb_cat_plantilla)
         form_cat.addRow("Nombre libre:", ed_cat_nombre)
         form_cat.addRow("Flujo / Clasificación:", fila_cat_fc)
         form_cat.addRow("Moneda / Presupuesto:", fila_cat_mp)
-        form_cat.addRow("Recurrencia:", sel_cat_recurrencia)
+        form_cat.addRow("Agendamiento:", sel_cat_recurrencia)
         lay_cats.addLayout(form_cat)
 
         lbl_cat_modo = QLabel("Modo: Crear nueva categoría")
@@ -1609,6 +1612,7 @@ class DialogoConfiguracion(QDialog):
             frec = str(fila["frecuencia_recurrencia"] or "ninguna")
             dia_val = int(fila["dia_vencimiento"] or 0)
             mes_val = int(fila["mes_recurrencia"] or 0)
+            fechas_pers = str(fila["fechas_personalizadas"] or "")
             item_id = QTableWidgetItem(str(fila["id"]))
             item_id.setData(
                 Qt.ItemDataRole.UserRole,
@@ -1619,6 +1623,7 @@ class DialogoConfiguracion(QDialog):
                     frec,
                     dia_val,
                     mes_val,
+                    fechas_pers,
                 ),
             )
             tabla_cats.setItem(i, 0, item_id)
@@ -1633,7 +1638,7 @@ class DialogoConfiguracion(QDialog):
                 i,
                 6,
                 QTableWidgetItem(
-                    describir_recurrencia_categoria(frec, dia_val or None, mes_val or None)
+                    describir_recurrencia_categoria(frec, dia_val or None, mes_val or None, fechas_pers)
                 ),
             )
 
@@ -2138,7 +2143,8 @@ class DialogoConfiguracion(QDialog):
         datos_extra = tabla.item(fila, 0).data(Qt.ItemDataRole.UserRole)
         if not isinstance(datos_extra, tuple) or len(datos_extra) < 6:
             return
-        flujo_real, grupo_real, moneda_real, frec_real, dia_real, mes_real = datos_extra
+        flujo_real, grupo_real, moneda_real, frec_real, dia_real, mes_real = datos_extra[:6]
+        fechas_real = str(datos_extra[6]) if len(datos_extra) >= 7 else ""
         c["ed_cat_nombre"].setText(tabla.item(fila, 1).text())
         idx_flujo = c["cmb_cat_flujo"].findData(str(flujo_real))
         if idx_flujo < 0:
@@ -2152,6 +2158,7 @@ class DialogoConfiguracion(QDialog):
             str(frec_real),
             int(dia_real) or None,
             int(mes_real) or None,
+            fechas_real,
         )
         c["lbl_cat_modo"].setText(f"✎ Editando categoría: {tabla.item(fila, 1).text()}")
 
@@ -2180,7 +2187,7 @@ class DialogoConfiguracion(QDialog):
             return
         c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
         try:
-            frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
+            frec, dia, mes, fechas_pers = c["sel_cat_recurrencia"].obtener_programacion()
             texto_grp = c["cmb_cat_grupo"].currentText().strip() or "necesidad"
             idx_grp = c["cmb_cat_grupo"].findText(texto_grp)
             grupo_final = (
@@ -2198,6 +2205,7 @@ class DialogoConfiguracion(QDialog):
                 codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
                 frecuencia_recurrencia=frec,
                 mes_recurrencia=mes,
+                fechas_personalizadas=fechas_pers,
             )
             self._cancelar_edicion_categoria_rapida(ambito)
             self._refrescar_tablas_ambito(ambito)
@@ -2216,7 +2224,7 @@ class DialogoConfiguracion(QDialog):
             return
         id_categoria = int(tabla.item(fila, 0).text())
         try:
-            frec, dia, mes = c["sel_cat_recurrencia"].obtener_recurrencia()
+            frec, dia, mes, fechas_pers = c["sel_cat_recurrencia"].obtener_programacion()
             texto_grp = c["cmb_cat_grupo"].currentText().strip() or "necesidad"
             idx_grp = c["cmb_cat_grupo"].findText(texto_grp)
             grupo_final = (
@@ -2235,6 +2243,7 @@ class DialogoConfiguracion(QDialog):
                 codigo_moneda=c["cmb_cat_moneda"].currentText().strip().upper() or None,
                 frecuencia_recurrencia=frec,
                 mes_recurrencia=mes,
+                fechas_personalizadas=fechas_pers,
             )
             self._refrescar_tablas_ambito(ambito)
             for idx in range(tabla.rowCount()):

@@ -31,9 +31,12 @@ from fdc_skema.nucleo.base_datos import (
     parsear_monto_es,
 )
 from fdc_skema.nucleo.catalogo_monedas import (
+    categoria_vence_en_fecha,
     describir_recurrencia_categoria,
     listar_catalogo_monedas,
     listar_plantillas_categorias,
+    repartir_monto_en_cuotas,
+    serializar_cuotas_personalizadas,
 )
 from fdc_skema.nucleo.compuerta_red import (
     CompuertaRed,
@@ -548,7 +551,7 @@ def _bloque_finanzas_decimal(sf: ServicioFinanzas) -> dict[str, int]:
         hoy_iso, "gasto", id_neg_usd, "50.00", ambito="negocio",
         id_categoria=id_cat_neg_g, porcentaje_impuesto="16.00", codigo_moneda="USD",
     )
-    imp = sf.calcular_balance_impuestos(hoy.year, hoy.month, "negocio")
+    imp = sf.calcular_saldo_impuestos(hoy.year, hoy.month, "negocio")
     _asegurar(imp["impuesto_cobrado"] == Decimal("16.00") and imp["impuesto_pagado"] == Decimal("8.00"), "Impuestos incorrectos.")
 
     id_meta = sf.agregar_meta("Reserva", "1000.00", (hoy + timedelta(days=90)).isoformat(), id_banco, ambito="personal", monto_acumulado="200.00")
@@ -736,6 +739,121 @@ def _bloque_agenda_y_cuaderno(sa: ServicioAgenda, sf: ServicioFinanzas) -> None:
     _asegurar(
         all(c.id_referencia != id_mov_pend_b for c in sa.obtener_resumen_dia(hoy_iso, ambito="personal").compromisos),
         "El movimiento pendiente eliminado siguió apareciendo.",
+    )
+
+    # Validación de reparto exacto Decimal, fin de mes (dia=31), fecha fija y cuotas personalizadas
+    partes_100 = repartir_monto_en_cuotas("100.00", 3)
+    _asegurar(
+        partes_100 == [Decimal("33.33"), Decimal("33.33"), Decimal("33.34")],
+        f"Reparto exacto 100.00/3 incorrecto: {partes_100}",
+    )
+    _asegurar(
+        categoria_vence_en_fecha("mensual", 31, None, date(2027, 2, 28))
+        and categoria_vence_en_fecha("mensual", 31, None, date(2027, 4, 30))
+        and categoria_vence_en_fecha("mensual", 31, None, date(2027, 1, 31))
+        and not categoria_vence_en_fecha("mensual", 31, None, date(2027, 2, 27)),
+        "Frecuencia 'fin de mes' (dia_vencimiento=31) falló en febrero/abril/enero.",
+    )
+    cuota_unica_json = serializar_cuotas_personalizadas([{"fecha": "2027-06-18", "monto": "75.00"}])
+    sf.agregar_categoria(
+        "Renovación fija anual",
+        "gasto",
+        "personal",
+        "necesidad",
+        "75.00",
+        dia_vencimiento=None,
+        codigo_moneda="USD",
+        frecuencia_recurrencia="fecha_unica",
+        fechas_personalizadas=cuota_unica_json,
+    )
+    res_unica = sa.obtener_resumen_dia("2027-06-18", ambito="personal")
+    _asegurar(
+        any(c.origen == "pago_fijo" and "Renovación fija anual" in c.concepto and "Fecha fija" in c.concepto for c in res_unica.compromisos),
+        "No se proyectó la categoría con fecha fija única.",
+    )
+    cuotas_deuda_6 = [
+        {"fecha": "2027-03-05", "monto": "100.00"},
+        {"fecha": "2027-03-25", "monto": "120.00"},
+        {"fecha": "2027-05-10", "monto": "100.00"},
+        {"fecha": "2027-06-15", "monto": "100.00"},
+        {"fecha": "2027-08-01", "monto": "90.00"},
+        {"fecha": "2027-09-20", "monto": "90.00"},
+    ]
+    sf.agregar_deuda(
+        "Laptop 6 cuotas",
+        "600.00",
+        "0.00",
+        "100.00",
+        ambito="personal",
+        codigo_moneda="USD",
+        frecuencia_recurrencia="personalizado",
+        fechas_personalizadas=serializar_cuotas_personalizadas(cuotas_deuda_6),
+    )
+    res_c1 = sa.obtener_resumen_dia("2027-03-05", ambito="personal")
+    res_c2 = sa.obtener_resumen_dia("2027-03-25", ambito="personal")
+    _asegurar(
+        any(c.origen == "corte_deuda" and "(Cuota 1/6)" in c.concepto and c.monto == Decimal("100.00") for c in res_c1.compromisos)
+        and any(c.origen == "corte_deuda" and "(Cuota 2/6)" in c.concepto and c.monto == Decimal("120.00") for c in res_c2.compromisos),
+        "No se proyectaron correctamente dos cuotas personalizadas de deuda en el mismo mes.",
+    )
+    ind_marzo = sa.obtener_indicadores_mes(2027, 3, ambito="personal")
+    _asegurar(
+        5 in ind_marzo and 25 in ind_marzo,
+        "obtener_indicadores_mes no marcó ambos días de cuotas personalizadas en marzo 2027.",
+    )
+    # Categoría personalizada con 2 cuotas en el mismo mes: pagar la 1ra NO oculta la 2da
+    cuotas_cat_2 = [
+        {"fecha": "2027-04-02", "monto": "40.00"},
+        {"fecha": "2027-04-20", "monto": "60.00"},
+    ]
+    id_cat_pers = sf.agregar_categoria(
+        "Taller intermitente",
+        "gasto",
+        "personal",
+        "deseo",
+        "40.00",
+        codigo_moneda="USD",
+        frecuencia_recurrencia="personalizado",
+        fechas_personalizadas=serializar_cuotas_personalizadas(cuotas_cat_2),
+    )
+    sf.agregar_movimiento(
+        fecha="2027-04-02",
+        tipo="gasto",
+        id_cuenta_origen=id_cta_pend,
+        monto="40.00",
+        ambito="personal",
+        estado_pago="pagado",
+        id_categoria=id_cat_pers,
+        codigo_moneda="USD",
+        descripcion="Pago cuota 1 taller",
+    )
+    res_taller_2 = sa.obtener_resumen_dia("2027-04-20", ambito="personal")
+    _asegurar(
+        any(c.origen == "pago_fijo" and "Taller intermitente" in c.concepto and "(Cuota 2/2)" in c.concepto and c.monto == Decimal("60.00") for c in res_taller_2.compromisos),
+        "Pagar la primera cuota personalizada del mes no debió ocultar la segunda cuota del mismo mes.",
+    )
+    ids_prog = sf.agregar_movimientos_programados(
+        {
+            "tipo": "gasto",
+            "id_cuenta_origen": id_cta_pend,
+            "monto": "30.00",
+            "ambito": "personal",
+            "estado_pago": "pagado",
+            "codigo_moneda": "USD",
+            "descripcion": "Póliza trimestral",
+        },
+        [
+            {"fecha": hoy_iso, "monto": "30.00"},
+            {"fecha": (hoy + timedelta(days=30)).isoformat(), "monto": "35.00"},
+            {"fecha": (hoy + timedelta(days=60)).isoformat(), "monto": "35.00"},
+            {"fecha": (hoy + timedelta(days=90)).isoformat(), "monto": "40.00"},
+        ],
+    )
+    _asegurar(len(ids_prog) == 4, "agregar_movimientos_programados debió crear 4 movimientos.")
+    res_futura = sa.obtener_resumen_dia((hoy + timedelta(days=30)).isoformat(), ambito="personal")
+    _asegurar(
+        any(c.origen == "movimiento_pendiente" and "Póliza trimestral (Cuota 2/4)" in c.concepto and c.monto == Decimal("35.00") for c in res_futura.compromisos),
+        "La cuota futura creada por agregar_movimientos_programados debió quedar pendiente y agendada.",
     )
     print("OK [7/9]: agenda (tarea/evento/fecha), posposición, acciones de compromisos y cuaderno validados.")
 
@@ -1749,7 +1867,6 @@ def _bloque_v020_nucleo_integral(base_tmp: Path) -> None:
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QUrl
 
     from fdc_skema.interfaz.componentes.documento_html_seguro import (
-        DocumentoHtmlSeguro,
         construir_documento_html_personalizado,
     )
     from fdc_skema.interfaz.componentes.renderizador_documentos import RenderizadorDocumentos
@@ -1951,8 +2068,259 @@ def _bloque_v020_nucleo_integral(base_tmp: Path) -> None:
         f"Métricas SEO parseadas inesperadas: rt={res_rt}, gsc={res_gsc}, psi={res_psi}",
     )
 
+    # Captura financiera rápida desde widget y sincronización Kanban <-> Agenda <-> Movimientos
+    sf_v = ServicioFinanzas(gb_v)
+    sa_v = ServicioAgenda(gb_v)
+    sk_v = ServicioKanban(gb_v)
+    id_cta_rap = sf_v.agregar_cuenta(
+        nombre="Efectivo Rápido",
+        tipo="efectivo",
+        ambito="personal",
+        codigo_moneda="USD",
+        saldo_inicial="100.00",
+    )
+    hoy_rap = date.today().isoformat()
+    res_inc = sf_v.registrar_captura_rapida_widget(
+        fecha=hoy_rap,
+        tipo="gasto",
+        ambito="personal",
+        monto="30.00",
+        codigo_moneda="USD",
+        destinatario_nota="Pago a técnico Juan",
+        id_cuenta_origen=None,
+    )
+    _asegurar(
+        res_inc["estado"] == "incompleto"
+        and res_inc["registro_incompleto_id"] is not None
+        and res_inc["tarjeta_kanban_id"] is not None,
+        "registrar_captura_rapida_widget sin cuenta debió crear registro incompleto y tarjeta Kanban.",
+    )
+    _asegurar(
+        sf_v.calcular_saldo_cuenta(id_cta_rap) == Decimal("100.00"),
+        "Un egreso sin cuenta asignada no debe descontar saldo de ninguna cuenta.",
+    )
+    res_dia_inc = sa_v.obtener_resumen_dia(hoy_rap, ambito="personal")
+    _asegurar(
+        any(c.origen == "registro_incompleto" and c.monto == Decimal("30.00") for c in res_dia_inc.compromisos),
+        "El registro incompleto debe aparecer en el resumen diario de ServicioAgenda.",
+    )
+    hoy_obj = date.today()
+    ind_rap = sa_v.obtener_indicadores_mes(hoy_obj.year, hoy_obj.month, ambito="personal")
+    _asegurar(
+        hoy_obj.day in ind_rap and (ind_rap[hoy_obj.day].total_pendientes + ind_rap[hoy_obj.day].total_vencidos) >= 1,
+        "El indicador mensual debe contar el registro financiero incompleto.",
+    )
+    tarjetas_inc = [
+        t for t in sk_v.listar_tarjetas_activas("personal")
+        if int(t.get("registro_incompleto_id") or 0) == int(res_inc["registro_incompleto_id"])
+    ]
+    _asegurar(
+        len(tarjetas_inc) == 1
+        and tarjetas_inc[0]["columna"] == "por_ejecutar"
+        and tarjetas_inc[0]["prioridad"] == "alta"
+        and "falta cuenta" in str(tarjetas_inc[0]["titulo"]).lower(),
+        f"Tarjeta Kanban incompleta inesperada: {tarjetas_inc}",
+    )
+    id_mov_comp = sf_v.completar_registro_incompleto(
+        id_registro=int(res_inc["registro_incompleto_id"]),
+        id_cuenta_origen=id_cta_rap,
+    )
+    _asegurar(
+        id_mov_comp > 0 and sf_v.calcular_saldo_cuenta(id_cta_rap) == Decimal("70.00"),
+        "Completar el registro incompleto debió crear el movimiento y descontar 30.00.",
+    )
+    _asegurar(
+        sf_v.contar_registros_incompletos("personal") == 0,
+        "No deben quedar registros incompletos pendientes tras completarlo.",
+    )
+    tarjetas_cerradas = [
+        t for t in sk_v.listar_tarjetas_activas("personal")
+        if int(t.get("registro_incompleto_id") or 0) == int(res_inc["registro_incompleto_id"])
+    ]
+    _asegurar(
+        len(tarjetas_cerradas) == 1 and tarjetas_cerradas[0]["columna"] == "terminadas",
+        f"La tarjeta Kanban debió moverse a 'terminadas' al completar la cuenta: {tarjetas_cerradas}",
+    )
+    res_dir = sf_v.registrar_captura_rapida_widget(
+        fecha=hoy_rap,
+        tipo="ingreso",
+        ambito="personal",
+        monto="50.00",
+        codigo_moneda="USD",
+        destinatario_nota="Cobro consulta",
+        id_cuenta_origen=id_cta_rap,
+    )
+    _asegurar(
+        res_dir["estado"] == "completo"
+        and res_dir["registro_incompleto_id"] is None
+        and sf_v.calcular_saldo_cuenta(id_cta_rap) == Decimal("120.00"),
+        "La captura rápida con cuenta debió registrar el ingreso directo y actualizar el saldo a 120.00.",
+    )
+
     gb_v.bloquear_boveda()
     print("OK [11/11]: v0.2.0 migración cifrada, documentos/plantillas 5x5 300/600 DPI, HTML seguro, Kanban, voz, actualizaciones y Web/SEO RS256.")
+
+
+def _bloque_simulacion_flujo_completo(base_tmp: Path) -> None:
+    """Simula un flujo completo de usuario v0.2.3: bóveda FDCSKEMA2, cuotas, multimoneda y negocio."""
+    from fdc_skema.interfaz.componentes.renderizador_documentos import RenderizadorDocumentos
+    from fdc_skema.nucleo.catalogo_monedas import (
+        repartir_monto_en_cuotas,
+        serializar_cuotas_personalizadas,
+    )
+    from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
+    from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+    ruta_sim = base_tmp / "sim_flujo.sqlite3"
+    boveda_sim = base_tmp / "sim_flujo.boveda"
+    clave_sim = "ClaveSimulacion!2027"
+    gb_sim = GestorBaseDatos(ruta_sim, boveda_sim)
+    gb_sim.crear_boveda_nueva(clave_sim)
+    try:
+        sf_s = ServicioFinanzas(gb_sim)
+        sa_s = ServicioAgenda(gb_sim)
+        sk_s = ServicioKanban(gb_sim)
+        sd_s = ServicioDocumentos(gb_sim, servicio_finanzas=sf_s)
+
+        # 1. Cuentas multimoneda y tasas (1 USD = 950.00 VES)
+        sf_s.agregar_moneda("USD", "Dólar", "$", "1.00", es_principal=True)
+        sf_s.agregar_moneda("VES", "Bolívar", "Bs.", "0.00105263", es_principal=False)
+        cache_tasas = {"USD": "1.00", "VES": "950.00"}
+        id_usd = sf_s.agregar_cuenta("Efectivo USD", "efectivo", "personal", "USD", "200.00")
+        id_ves = sf_s.agregar_cuenta("Banco Mercantil VES", "banco", "personal", "VES", "100000.00")
+        id_emp = sf_s.agregar_cuenta("Caja Empresa USD", "banco", "negocio", "USD", "500.00")
+        id_cat_neg = sf_s.agregar_categoria("Ventas Simulación", "ingreso", "negocio", "operativo", "0.00", codigo_moneda="USD")
+
+        # 2. Categoría el 1.º de cada mes, fin de mes (31 -> 28 feb / 30 abr) y deuda 6 cuotas exactas
+        sf_s.agregar_categoria(
+            "Internet 1ro", "gasto", "personal", "necesidad", "25.00",
+            dia_vencimiento=1, codigo_moneda="USD", frecuencia_recurrencia="mensual",
+        )
+        sf_s.agregar_categoria(
+            "Alquiler Fin Mes", "gasto", "personal", "necesidad", "300.00",
+            dia_vencimiento=31, codigo_moneda="USD", frecuencia_recurrencia="mensual",
+        )
+        _asegurar(
+            any("Internet 1ro" in c.concepto for c in sa_s.obtener_resumen_dia("2027-02-01", "personal").compromisos),
+            "La categoría del 1.º de cada mes no apareció el 2027-02-01.",
+        )
+        _asegurar(
+            any("Alquiler Fin Mes" in c.concepto for c in sa_s.obtener_resumen_dia("2027-02-28", "personal").compromisos)
+            and any("Alquiler Fin Mes" in c.concepto for c in sa_s.obtener_resumen_dia("2027-04-30", "personal").compromisos),
+            "La categoría de fin de mes (dia=31) no se ajustó al 28 feb y 30 abr.",
+        )
+        partes_6 = repartir_monto_en_cuotas(Decimal("100.00"), 6, 2)
+        _asegurar(sum(partes_6, Decimal("0.00")) == Decimal("100.00"), "El reparto en 6 cuotas perdió precisión Decimal.")
+        cuotas_6 = [
+            {"cuota": idx, "fecha": f"2027-0{idx}-15", "monto": str(monto_c)}
+            for idx, monto_c in enumerate(partes_6, start=1)
+        ]
+        sf_s.agregar_deuda(
+            "Equipo 6 cuotas", "100.00", "0.00", "16.67",
+            ambito="personal", codigo_moneda="USD",
+            frecuencia_recurrencia="personalizado",
+            fechas_personalizadas=serializar_cuotas_personalizadas(cuotas_6),
+        )
+        res_cuota_6 = sa_s.obtener_resumen_dia("2027-06-15", "personal")
+        _asegurar(
+            any("Cuota 6/6" in c.concepto and c.monto == partes_6[-1] for c in res_cuota_6.compromisos),
+            "La cuota 6/6 personalizada de la deuda no reflejó su monto exacto.",
+        )
+
+        # 3. Gasto rápido en USD sin cuenta -> Kanban -> completar en VES a tasa 950.00
+        hoy_iso = date.today().isoformat()
+        inc_sim = sf_s.registrar_captura_rapida_widget(
+            fecha=hoy_iso,
+            tipo="gasto",
+            ambito="personal",
+            monto="30.00",
+            codigo_moneda="USD",
+            destinatario_nota="Técnico aire acondicionado",
+            id_cuenta_origen=None,
+            cache_tasas_usd=cache_tasas,
+        )
+        _asegurar(
+            sf_s.calcular_saldo_cuenta(id_usd) == Decimal("200.00")
+            and sf_s.calcular_saldo_cuenta(id_ves) == Decimal("100000.00"),
+            "Guardar gasto sin cuenta no debe alterar saldos.",
+        )
+        id_inc_sim = int(inc_sim["registro_incompleto_id"])
+        id_mov_sim = sf_s.completar_registro_incompleto(
+            id_registro=id_inc_sim,
+            id_cuenta_origen=id_ves,
+            tasa_cambio="950.00",
+            cache_tasas_usd=cache_tasas,
+        )
+        _asegurar(
+            id_mov_sim > 0
+            and sf_s.calcular_saldo_cuenta(id_ves) == Decimal("71500.00")
+            and sf_s.contar_registros_incompletos("personal") == 0,
+            f"Saldo VES tras 30 USD @ 950 debía ser 71500.00 y dio {sf_s.calcular_saldo_cuenta(id_ves)}.",
+        )
+        tarjeta_fin = next(
+            t for t in sk_s.listar_tarjetas_activas("personal")
+            if int(t.get("registro_incompleto_id") or 0) == id_inc_sim
+        )
+        _asegurar(tarjeta_fin["columna"] == "terminadas", "Tarjeta Kanban no pasó a terminadas.")
+        sk_s.archivar_tarjeta(int(tarjeta_fin["id"]))
+        _asegurar(
+            all(int(t["id"]) != int(tarjeta_fin["id"]) for t in sk_s.listar_tarjetas_activas("personal")),
+            "No se archivó la tarjeta completada.",
+        )
+
+        # 4. Ciclo negocio: Cotización -> Factura -> Cobro -> PDF %PDF-
+        id_cot = sd_s.emitir_documento(
+            ambito="negocio",
+            tipo="cotizacion",
+            receptor_nombre="Cliente Simulación CA",
+            lineas=[{"descripcion": "Servicio técnico", "cantidad": "1", "precio_unitario": "120.00"}],
+            moneda_codigo="USD",
+            cuenta_id=id_emp,
+            categoria_id=id_cat_neg,
+        )
+        id_fac = sd_s.emitir_documento(
+            ambito="negocio",
+            tipo="factura",
+            receptor_nombre="Cliente Simulación CA",
+            lineas=[{"descripcion": "Servicio técnico", "cantidad": "1", "precio_unitario": "120.00"}],
+            moneda_codigo="USD",
+            cuenta_id=id_emp,
+            categoria_id=id_cat_neg,
+            documento_origen_id=id_cot,
+            cobro_inmediato=False,
+        )
+        doc_fac = sd_s.obtener_documento(id_fac)
+        sd_s.liquidar_documento(id_fac)
+        ruta_pdf_fac = base_tmp / "factura_simulacion.pdf"
+        RenderizadorDocumentos().exportar_documento_pdf(
+            ruta_pdf_fac, doc_fac, perfil_emisor={"nombre": "Empresa Sim"}
+        )
+        _asegurar(
+            ruta_pdf_fac.read_bytes()[:5] == b"%PDF-"
+            and sf_s.calcular_saldo_cuenta(id_emp) == Decimal("620.00"),
+            f"Flujo Cotización→Factura→Cobro→PDF falló; saldo empresa={sf_s.calcular_saldo_cuenta(id_emp)}.",
+        )
+        # Verificar cabecera FDCSKEMA2 y persistencia tras bloquear/desbloquear
+        _asegurar(
+            boveda_sim.read_bytes()[:9] == b"FDCSKEMA2",
+            "La bóveda simulada no usa cabecera cifrada FDCSKEMA2.",
+        )
+    finally:
+        gb_sim.bloquear_boveda()
+
+    # Reabrir y validar persistencia exacta
+    gb_sim.desbloquear_boveda(clave_sim)
+    try:
+        sf_re = ServicioFinanzas(gb_sim)
+        _asegurar(
+            sf_re.calcular_saldo_cuenta(id_ves) == Decimal("71500.00")
+            and sf_re.calcular_saldo_cuenta(id_emp) == Decimal("620.00")
+            and sf_re.contar_registros_incompletos("personal") == 0,
+            "La persistencia tras bloquear y reabrir la bóveda FDCSKEMA2 no coincide.",
+        )
+    finally:
+        gb_sim.bloquear_boveda()
+    print("OK [12/12]: simulación de flujo completo v0.2.3 (FDCSKEMA2, cuotas, multimoneda USD→VES y negocio→PDF) validada.")
 
 
 def main() -> None:
@@ -1990,6 +2358,7 @@ def main() -> None:
         _bloque_red_ia_e_ipc(base_tmp, gestor_bd, ajustes, sf, sa)
         _bloque_actualizacion_estados_cuenta_y_perfiles(base_tmp)
         _bloque_v020_nucleo_integral(base_tmp)
+        _bloque_simulacion_flujo_completo(base_tmp)
         # Verificar purga segura con respaldo previo cifrado conservando 2FA TOTP
         secreto_purga = generar_secreto_totp()
         gestor_bd.activar_totp(secreto_purga)
@@ -2005,6 +2374,7 @@ def main() -> None:
         )
         estado_post = gestor_bd.resumen_estado_tablas()
         for tabla_op in (
+            "registros_financieros_incompletos",
             "tablero_kanban",
             "documentos_lineas",
             "documentos",

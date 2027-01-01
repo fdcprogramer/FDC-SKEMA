@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.vistas._ayudantes import (
     ETIQUETAS_NATURALEZA,
     OPCIONES_NATURALEZA,
@@ -34,6 +35,7 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     VistaPanelFinancieroBase,
 )
 from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
+from fdc_skema.nucleo.catalogo_monedas import describir_recurrencia_categoria
 
 
 class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
@@ -237,15 +239,17 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
         self.deuda_tasa = CampoMontoContable(decimales=dec)
         self.deuda_minimo = CampoMontoContable(decimales=dec)
         self.deuda_ambito = self._selector_ambito()
-        self.deuda_dia_corte = QLineEdit()
-        self.deuda_dia_corte.setPlaceholderText("Día del mes 1-31 (opcional)")
+        self.deuda_programacion = SelectorRecurrenciaCategoria()
+        self.deuda_programacion.establecer_proveedor_monto_referencia(
+            lambda: self.deuda_saldo.valor_decimal()
+        )
         self.deuda_moneda = QComboBox()
         formulario.addRow("Nombre", self.deuda_nombre)
         formulario.addRow("Saldo pendiente", self.deuda_saldo)
         formulario.addRow("Tasa de interés anual (%)", self.deuda_tasa)
         formulario.addRow("Pago mínimo mensual", self.deuda_minimo)
         formulario.addRow("Ámbito", self.deuda_ambito)
-        formulario.addRow("Día de corte", self.deuda_dia_corte)
+        formulario.addRow("Agendamiento / Cuotas", self.deuda_programacion)
         formulario.addRow("Divisa", self.deuda_moneda)
         lay_sup.addLayout(formulario)
 
@@ -272,7 +276,16 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
         lay_inf = QVBoxLayout(inferior)
         lay_inf.setContentsMargins(0, 0, 0, 0)
         self.tabla_deudas = crear_tabla_sola_seleccion(
-            ["ID", "Nombre", "Saldo pendiente", "Tasa anual (%)", "Mínimo mensual", "Ámbito", "Divisa"]
+            [
+                "ID",
+                "Nombre",
+                "Saldo pendiente",
+                "Tasa anual (%)",
+                "Mínimo mensual",
+                "Ámbito",
+                "Divisa",
+                "Agendamiento / Cuotas",
+            ]
         )
         self.tabla_deudas.setColumnHidden(0, True)
         self.tabla_deudas.itemSelectionChanged.connect(self._cargar_deuda_seleccionada)
@@ -300,7 +313,7 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
         return divisor
 
     def _datos_deuda(self) -> dict[str, object]:
-        dia_texto = self.deuda_dia_corte.text().strip()
+        frec, dia, mes, fechas_pers = self.deuda_programacion.obtener_programacion()
         codigo_moneda = str(self.deuda_moneda.currentData() or self.deuda_moneda.currentText()).strip().upper() or None
         return {
             "nombre": self.deuda_nombre.text().strip(),
@@ -308,8 +321,11 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
             "tasa_interes_anual": self.deuda_tasa.texto_canonico(),
             "pago_minimo_mensual": self.deuda_minimo.texto_canonico(),
             "ambito": str(self.deuda_ambito.currentData()),
-            "dia_corte": int(dia_texto) if dia_texto.isdigit() else None,
+            "dia_corte": dia,
             "codigo_moneda": codigo_moneda,
+            "frecuencia_recurrencia": frec,
+            "mes_recurrencia": mes,
+            "fechas_personalizadas": fechas_pers,
         }
 
     def _crear_deuda(self) -> None:
@@ -319,6 +335,7 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
             return
         self.deuda_nombre.clear()
+        self.deuda_programacion.limpiar()
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
 
@@ -392,7 +409,15 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
             (d for d in registros if int(d["id"]) == int(self.tabla_deudas.item(fila, 0).text())),
             None,
         )
-        self.deuda_dia_corte.setText(str(registro["dia_corte"] or "") if registro else "")
+        if registro is not None:
+            self.deuda_programacion.establecer_recurrencia(
+                str(registro["frecuencia_recurrencia"] or "ninguna"),
+                int(registro["dia_corte"]) if registro["dia_corte"] else None,
+                int(registro["mes_recurrencia"]) if registro["mes_recurrencia"] else None,
+                str(registro["fechas_personalizadas"] or ""),
+            )
+        else:
+            self.deuda_programacion.limpiar()
 
     def _comparar_estrategias(self) -> None:
         aporte = self.campo_aporte_extra.valor_decimal()
@@ -624,6 +649,12 @@ class VistaPatrimonioDeudas(VistaPanelFinancieroBase):
                 formatear_monto_contable(deuda["pago_minimo_mensual"], dec),
                 str(deuda["ambito"]).capitalize(),
                 str(deuda["codigo_moneda"]),
+                describir_recurrencia_categoria(
+                    str(deuda["frecuencia_recurrencia"] or "ninguna"),
+                    int(deuda["dia_corte"]) if deuda["dia_corte"] else None,
+                    int(deuda["mes_recurrencia"]) if deuda["mes_recurrencia"] else None,
+                    str(deuda["fechas_personalizadas"] or ""),
+                ),
             )
             for columna, texto in enumerate(valores):
                 self.tabla_deudas.setItem(indice, columna, QTableWidgetItem(texto))

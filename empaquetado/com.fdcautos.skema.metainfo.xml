@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.2.3" date="2027-01-01">
+      <description>
+        <p>Agendamiento flexible por cuotas personalizadas (1..120 fechas con montos exactos Decimal, 1.º de mes y fin de mes), captura financiera rápida (+ Ingreso / − Egreso) en el widget flotante adaptable a ámbitos activos con registros pendientes sin cuenta sincronizados automáticamente a Kanban → Asuntos Pendientes, soporte de tasa multimoneda al completar registros pendientes, y correcciones detectadas por la auditoría línea a línea con masterpython (DialogoMovimientoCuenta en modo múltiple, ciclo de vida QProcess en TTS y limpieza léxica/AST completa).</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-31">
       <description>
         <p>Formularios diferenciados por flujo contable (+ Ingreso / Cobro, − Egreso / Salida y ⇄ Transferencia) con vista previa de saldo en Decimal y botones directos para sumar ingresos o registrar egresos desde cualquier vista de cuentas (Cuentas, Estados de Cuenta y Configuración Personal/Negocio), más endurecimiento integral auditado con masterpython (bóveda AEAD FDCSKEMA2 con AAD retrocompatible con v1, SQL 100 % estático parametrizado, nomenclatura 100 % en español y reducción de complejidad ciclomática).</p>

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import calendar
+import json
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
 @dataclass(frozen=True)
@@ -257,22 +259,26 @@ def listar_plantillas_categorias(
 
 FRECUENCIAS_RECURRENCIA_VALIDAS = (
     "ninguna",
+    "fecha_unica",
     "mensual",
     "quincenal",
     "semanal",
     "bimestral",
     "trimestral",
     "anual",
+    "personalizado",
 )
 
 ETIQUETAS_FRECUENCIA_RECURRENCIA: dict[str, str] = {
-    "ninguna": "Puntual (sin recurrencia)",
+    "ninguna": "Sin fecha agendada",
+    "fecha_unica": "Fecha fija única",
     "mensual": "Mensual",
     "quincenal": "Quincenal",
     "semanal": "Semanal",
     "bimestral": "Bimestral",
     "trimestral": "Trimestral",
     "anual": "Anual",
+    "personalizado": "Personalizado (cuotas)",
 }
 
 NOMBRES_DIAS_SEMANA = (
@@ -297,6 +303,217 @@ def _calcular_dias_quincena(dia_inicial: int, ultimo_dia_mes: int) -> tuple[int,
     return d1, d2
 
 
+def _extraer_monto_cuota_texto(bruto: object) -> str:
+    if bruto is None:
+        return ""
+    texto = str(bruto).strip().replace(" ", "")
+    if not texto:
+        return ""
+    if "," in texto and "." in texto:
+        texto = texto.replace(".", "").replace(",", ".") if texto.rfind(",") > texto.rfind(".") else texto.replace(",", "")
+    elif texto.count(",") == 1:
+        texto = texto.replace(",", ".")
+    elif texto.count(".") > 1 or texto.count(",") > 1:
+        texto = texto.replace(".", "").replace(",", "")
+    try:
+        valor = Decimal(texto).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError(f"Monto de cuota inválido: {bruto}") from error
+    return str(valor) if valor > Decimal("0.00") else ""
+
+
+def _parsear_origen_cuotas(
+    valor: str | list[dict[str, object]] | None,
+) -> list[object]:
+    if valor is None:
+        return []
+    if isinstance(valor, list):
+        return valor
+    texto = str(valor).strip()
+    if not texto:
+        return []
+    try:
+        crudo = json.loads(texto, parse_float=Decimal)
+    except (json.JSONDecodeError, TypeError, ValueError) as error:
+        raise ValueError("El formato de las cuotas personalizadas es inválido.") from error
+    if not isinstance(crudo, list):
+        raise ValueError("Las cuotas personalizadas deben ser una lista.")
+    return crudo
+
+
+def _normalizar_elemento_cuota(item: object) -> dict[str, str]:
+    if isinstance(item, dict):
+        fecha_raw = str(item.get("fecha") or "").strip()[:10]
+        monto_raw = item.get("monto")
+    else:
+        fecha_raw = str(item).strip()[:10]
+        monto_raw = ""
+    if not fecha_raw:
+        raise ValueError("Cada cuota personalizada requiere una fecha válida.")
+    fecha_valida = date.fromisoformat(fecha_raw).isoformat()
+    return {"fecha": fecha_valida, "monto": _extraer_monto_cuota_texto(monto_raw)}
+
+
+def normalizar_cuotas_personalizadas(
+    valor: str | list[dict[str, object]] | None,
+) -> list[dict[str, object]]:
+    """Valida, ordena cronológicamente y renumera un plan de cuotas con fechas exactas."""
+    items_brutos = _parsear_origen_cuotas(valor)
+    if not items_brutos:
+        return []
+    normalizados: list[dict[str, str]] = []
+    fechas_vistas: set[str] = set()
+    for item in items_brutos:
+        cuota_limpia = _normalizar_elemento_cuota(item)
+        fecha_iso = cuota_limpia["fecha"]
+        if fecha_iso in fechas_vistas:
+            raise ValueError("Cada cuota personalizada debe tener una fecha de pago distinta.")
+        fechas_vistas.add(fecha_iso)
+        normalizados.append(cuota_limpia)
+    normalizados.sort(key=lambda c: c["fecha"])
+    return [
+        {"cuota": idx, "fecha": entry["fecha"], "monto": entry["monto"]}
+        for idx, entry in enumerate(normalizados, start=1)
+    ]
+
+
+def serializar_cuotas_personalizadas(
+    cuotas: str | list[dict[str, object]] | None,
+) -> str:
+    """Serializa el plan de cuotas normalizado a JSON compacto o cadena vacía."""
+    lista = normalizar_cuotas_personalizadas(cuotas)
+    if not lista:
+        return ""
+    return json.dumps(lista, ensure_ascii=False)
+
+
+def repartir_monto_en_cuotas(
+    monto_total: Decimal | str,
+    cantidad: int,
+    decimales: int = 2,
+) -> list[Decimal]:
+    """Divide exactamente un monto total entre N cuotas con ROUND_HALF_UP y ajuste final."""
+    n = max(1, int(cantidad))
+    dec = max(0, min(6, int(decimales)))
+    cuant = Decimal("1") if dec == 0 else Decimal(f"0.{'0' * (dec - 1)}1")
+    total_dec = Decimal(str(monto_total)).quantize(cuant, rounding=ROUND_HALF_UP)
+    if total_dec <= Decimal("0"):
+        cero = Decimal("0").quantize(cuant, rounding=ROUND_HALF_UP)
+        return [cero for _ in range(n)]
+    cuota_base = (total_dec / Decimal(n)).quantize(cuant, rounding=ROUND_HALF_UP)
+    cuotas = [cuota_base for _ in range(n)]
+    suma_previas = sum(cuotas[:-1], Decimal("0").quantize(cuant, rounding=ROUND_HALF_UP))
+    cuotas[-1] = (total_dec - suma_previas).quantize(cuant, rounding=ROUND_HALF_UP)
+    return cuotas
+
+
+def _sumar_meses_con_dia(anio: int, mes: int, delta_meses: int, dia_objetivo: int) -> date:
+    indice_total = (anio * 12) + (mes - 1) + delta_meses
+    nuevo_anio = indice_total // 12
+    nuevo_mes = (indice_total % 12) + 1
+    ultimo = calendar.monthrange(nuevo_anio, nuevo_mes)[1]
+    dia_real = ultimo if dia_objetivo >= 31 else min(max(1, dia_objetivo), ultimo)
+    return date(nuevo_anio, nuevo_mes, dia_real)
+
+
+def _generar_fechas_quincenal(fecha_inicio: date, dia_base: int, cantidad: int) -> list[date]:
+    fechas: list[date] = []
+    anio, mes = fecha_inicio.year, fecha_inicio.month
+    while len(fechas) < cantidad:
+        ultimo = calendar.monthrange(anio, mes)[1]
+        d1, d2 = _calcular_dias_quincena(dia_base, ultimo)
+        for d in (d1, d2):
+            candidata = date(anio, mes, d)
+            if candidata >= fecha_inicio and len(fechas) < cantidad:
+                fechas.append(candidata)
+        mes += 1
+        if mes > 12:
+            mes = 1
+            anio += 1
+    return fechas
+
+
+def _generar_fechas_semanal(fecha_inicio: date, dia_semana: int, cantidad: int) -> list[date]:
+    objetivo = min(max(1, dia_semana), 7)
+    desplazamiento = (objetivo - fecha_inicio.isoweekday()) % 7
+    primera = fecha_inicio + timedelta(days=desplazamiento)
+    return [primera + timedelta(days=7 * i) for i in range(cantidad)]
+
+
+def _generar_fechas_paso_meses(
+    fecha_inicio: date,
+    dia_objetivo: int,
+    paso_meses: int,
+    cantidad: int,
+) -> list[date]:
+    fechas: list[date] = []
+    salto = 0
+    while len(fechas) < cantidad:
+        candidata = _sumar_meses_con_dia(fecha_inicio.year, fecha_inicio.month, salto, dia_objetivo)
+        if candidata >= fecha_inicio:
+            fechas.append(candidata)
+        salto += paso_meses
+    return fechas
+
+
+def generar_fechas_frecuencia(
+    frecuencia: str,
+    dia_vencimiento: int | None,
+    mes_recurrencia: int | None,
+    fecha_inicio: date,
+    cantidad: int,
+) -> list[date]:
+    """Genera N fechas consecutivas a partir de fecha_inicio según la frecuencia constante."""
+    n = max(1, min(120, int(cantidad)))
+    frec = (frecuencia or "mensual").strip().lower()
+    dia_base = int(dia_vencimiento) if dia_vencimiento and int(dia_vencimiento) > 0 else fecha_inicio.day
+    if frec == "semanal":
+        return _generar_fechas_semanal(fecha_inicio, dia_vencimiento or fecha_inicio.isoweekday(), n)
+    if frec == "quincenal":
+        return _generar_fechas_quincenal(fecha_inicio, dia_base, n)
+    if frec == "bimestral":
+        return _generar_fechas_paso_meses(fecha_inicio, dia_base, 2, n)
+    if frec == "trimestral":
+        return _generar_fechas_paso_meses(fecha_inicio, dia_base, 3, n)
+    if frec == "anual":
+        mes_base = min(max(1, int(mes_recurrencia or fecha_inicio.month)), 12)
+        inicio_anual = date(fecha_inicio.year, mes_base, min(dia_base, calendar.monthrange(fecha_inicio.year, mes_base)[1]))
+        if inicio_anual < fecha_inicio:
+            siguiente_anio = fecha_inicio.year + 1
+            inicio_anual = date(siguiente_anio, mes_base, min(dia_base, calendar.monthrange(siguiente_anio, mes_base)[1]))
+        return _generar_fechas_paso_meses(inicio_anual, dia_base, 12, n)
+    return _generar_fechas_paso_meses(fecha_inicio, dia_base, 1, n)
+
+
+def _entero_rango(valor: int | None, maximo: int, mensaje_error: str) -> int:
+    resultado = 1 if valor is None or int(valor) == 0 else int(valor)
+    if not 1 <= resultado <= maximo:
+        raise ValueError(mensaje_error)
+    return resultado
+
+
+def _normalizar_frecuencia_simple(
+    frec_limpia: str,
+    dia_vencimiento: int | None,
+    mes_recurrencia: int | None,
+) -> tuple[str, int | None, int | None]:
+    if frec_limpia == "ninguna":
+        return "ninguna", None, None
+    if frec_limpia == "semanal":
+        return "semanal", _entero_rango(
+            dia_vencimiento, 7, "En recurrencia semanal el día debe estar entre 1 (lunes) y 7 (domingo)."
+        ), None
+    if frec_limpia == "quincenal":
+        return "quincenal", _entero_rango(
+            dia_vencimiento, 15, "En recurrencia quincenal el día inicial debe estar entre 1 y 15."
+        ), None
+    dia_val = _entero_rango(dia_vencimiento, 31, "El día de vencimiento debe estar entre 1 y 31.")
+    if frec_limpia == "mensual":
+        return "mensual", dia_val, None
+    mes_val = _entero_rango(mes_recurrencia, 12, "El mes de recurrencia debe estar entre 1 y 12.")
+    return frec_limpia, dia_val, mes_val
+
+
 def normalizar_recurrencia_categoria(
     frecuencia: str | None,
     dia_vencimiento: int | None,
@@ -304,43 +521,110 @@ def normalizar_recurrencia_categoria(
 ) -> tuple[str, int | None, int | None]:
     frec_limpia = (frecuencia or "").strip().lower()
     if not frec_limpia:
-        if dia_vencimiento is not None and int(dia_vencimiento) > 0:
+        frec_limpia = "mensual" if (dia_vencimiento is not None and int(dia_vencimiento) > 0) else "ninguna"
+    if frec_limpia not in FRECUENCIAS_RECURRENCIA_VALIDAS:
+        raise ValueError(
+            "La frecuencia de recurrencia debe ser ninguna, fecha_unica, mensual, quincenal, "
+            "semanal, bimestral, trimestral, anual o personalizado."
+        )
+    if frec_limpia in ("fecha_unica", "personalizado"):
+        return frec_limpia, None, None
+    return _normalizar_frecuencia_simple(frec_limpia, dia_vencimiento, mes_recurrencia)
+
+
+def normalizar_programacion_pago(
+    frecuencia: str | None,
+    dia_vencimiento: int | None,
+    mes_recurrencia: int | None = None,
+    fechas_personalizadas: str | list[dict[str, object]] | None = "",
+) -> tuple[str, int | None, int | None, str]:
+    """Normaliza una regla de agendamiento: fija, frecuencia constante o cuotas personalizadas."""
+    frec_limpia = (frecuencia or "").strip().lower()
+    if not frec_limpia:
+        if fechas_personalizadas:
+            frec_limpia = "personalizado"
+        elif dia_vencimiento is not None and int(dia_vencimiento) > 0:
             frec_limpia = "mensual"
         else:
             frec_limpia = "ninguna"
+    if frec_limpia == "fecha_unica":
+        cuotas = normalizar_cuotas_personalizadas(fechas_personalizadas)
+        if not cuotas:
+            raise ValueError("Selecciona la fecha fija del pago.")
+        unica = [{"cuota": 1, "fecha": cuotas[0]["fecha"], "monto": cuotas[0]["monto"]}]
+        return "fecha_unica", None, None, json.dumps(unica, ensure_ascii=False)
+    if frec_limpia == "personalizado":
+        cuotas = normalizar_cuotas_personalizadas(fechas_personalizadas)
+        if not cuotas:
+            raise ValueError("Configura al menos una cuota con su fecha en el plan personalizado.")
+        return "personalizado", None, None, json.dumps(cuotas, ensure_ascii=False)
+    frec_norm, dia_norm, mes_norm = normalizar_recurrencia_categoria(
+        frec_limpia, dia_vencimiento, mes_recurrencia
+    )
+    return frec_norm, dia_norm, mes_norm, ""
 
-    if frec_limpia not in FRECUENCIAS_RECURRENCIA_VALIDAS:
-        raise ValueError(
-            "La frecuencia de recurrencia debe ser ninguna, mensual, quincenal, "
-            "semanal, bimestral, trimestral o anual."
-        )
 
-    if frec_limpia == "ninguna":
-        return "ninguna", None, None
+def obtener_ocurrencia_programada_en_fecha(
+    frecuencia: str | None,
+    dia_vencimiento: int | None,
+    mes_recurrencia: int | None,
+    fechas_personalizadas: str | None,
+    fecha_obj: date,
+) -> dict[str, object] | None:
+    """Devuelve información de cuota/vencimiento si el pago cae en fecha_obj."""
+    frec_limpia = (frecuencia or "").strip().lower()
+    if frec_limpia in ("fecha_unica", "personalizado") or (not frec_limpia and fechas_personalizadas):
+        try:
+            cuotas = normalizar_cuotas_personalizadas(fechas_personalizadas)
+        except ValueError:
+            return None
+        fecha_iso = fecha_obj.isoformat()
+        total = len(cuotas)
+        for item in cuotas:
+            if str(item["fecha"]) == fecha_iso:
+                modo = frec_limpia if frec_limpia in ("fecha_unica", "personalizado") else "personalizado"
+                return {
+                    "cuota": int(item["cuota"]),
+                    "total": total,
+                    "monto": str(item["monto"]),
+                    "modo": modo,
+                }
+        return None
+    if _frecuencia_constante_vence(frec_limpia, dia_vencimiento, mes_recurrencia, fecha_obj):
+        modo = "mensual" if frec_limpia in ("", "ninguna") else frec_limpia
+        return {"cuota": None, "total": None, "monto": "", "modo": modo}
+    return None
 
-    if frec_limpia == "semanal":
-        dia_val = 1 if dia_vencimiento is None or int(dia_vencimiento) == 0 else int(dia_vencimiento)
-        if not 1 <= dia_val <= 7:
-            raise ValueError("En recurrencia semanal el día debe estar entre 1 (lunes) y 7 (domingo).")
-        return "semanal", dia_val, None
 
-    if frec_limpia == "quincenal":
-        dia_val = 1 if dia_vencimiento is None or int(dia_vencimiento) == 0 else int(dia_vencimiento)
-        if not 1 <= dia_val <= 15:
-            raise ValueError("En recurrencia quincenal el día inicial debe estar entre 1 y 15.")
-        return "quincenal", dia_val, None
-
-    dia_val = 1 if dia_vencimiento is None or int(dia_vencimiento) == 0 else int(dia_vencimiento)
-    if not 1 <= dia_val <= 31:
-        raise ValueError("El día de vencimiento debe estar entre 1 y 31.")
-
+def _frecuencia_constante_vence(
+    frecuencia: str,
+    dia_vencimiento: int | None,
+    mes_recurrencia: int | None,
+    fecha_obj: date,
+) -> bool:
+    if dia_vencimiento is None or int(dia_vencimiento) <= 0:
+        return False
+    frec_limpia = "mensual" if frecuencia in ("", "ninguna") else frecuencia
+    ultimo_dia = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
+    dia_num = int(dia_vencimiento)
     if frec_limpia == "mensual":
-        return "mensual", dia_val, None
-
-    mes_val = 1 if mes_recurrencia is None or int(mes_recurrencia) == 0 else int(mes_recurrencia)
-    if not 1 <= mes_val <= 12:
-        raise ValueError("El mes de recurrencia debe estar entre 1 y 12.")
-    return frec_limpia, dia_val, mes_val
+        return fecha_obj.day == min(max(1, dia_num), ultimo_dia)
+    if frec_limpia == "quincenal":
+        d1, d2 = _calcular_dias_quincena(dia_num, ultimo_dia)
+        return fecha_obj.day in (d1, d2)
+    if frec_limpia == "semanal":
+        return fecha_obj.isoweekday() == min(max(1, dia_num), 7)
+    mes_base = int(mes_recurrencia or 1)
+    if not 1 <= mes_base <= 12:
+        mes_base = 1
+    dia_objetivo = min(max(1, dia_num), ultimo_dia)
+    if frec_limpia == "bimestral":
+        return ((fecha_obj.month - mes_base) % 2 == 0) and fecha_obj.day == dia_objetivo
+    if frec_limpia == "trimestral":
+        return ((fecha_obj.month - mes_base) % 3 == 0) and fecha_obj.day == dia_objetivo
+    if frec_limpia == "anual":
+        return fecha_obj.month == mes_base and fecha_obj.day == dia_objetivo
+    return False
 
 
 def categoria_vence_en_fecha(
@@ -348,42 +632,18 @@ def categoria_vence_en_fecha(
     dia_vencimiento: int | None,
     mes_recurrencia: int | None,
     fecha_obj: date,
+    fechas_personalizadas: str = "",
 ) -> bool:
-    if dia_vencimiento is None or int(dia_vencimiento) <= 0:
-        return False
-
-    frec_limpia = (frecuencia or "").strip().lower()
-    if frec_limpia in ("", "ninguna"):
-        frec_limpia = "mensual"
-
-    ultimo_dia = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
-    dia_num = int(dia_vencimiento)
-
-    if frec_limpia == "mensual":
-        return fecha_obj.day == min(max(1, dia_num), ultimo_dia)
-
-    if frec_limpia == "quincenal":
-        d1, d2 = _calcular_dias_quincena(dia_num, ultimo_dia)
-        return fecha_obj.day in (d1, d2)
-
-    if frec_limpia == "semanal":
-        return fecha_obj.isoweekday() == min(max(1, dia_num), 7)
-
-    mes_base = int(mes_recurrencia or 1)
-    if not 1 <= mes_base <= 12:
-        mes_base = 1
-    dia_objetivo = min(max(1, dia_num), ultimo_dia)
-
-    if frec_limpia == "bimestral":
-        return ((fecha_obj.month - mes_base) % 2 == 0) and fecha_obj.day == dia_objetivo
-
-    if frec_limpia == "trimestral":
-        return ((fecha_obj.month - mes_base) % 3 == 0) and fecha_obj.day == dia_objetivo
-
-    if frec_limpia == "anual":
-        return fecha_obj.month == mes_base and fecha_obj.day == dia_objetivo
-
-    return False
+    return (
+        obtener_ocurrencia_programada_en_fecha(
+            frecuencia,
+            dia_vencimiento,
+            mes_recurrencia,
+            fechas_personalizadas,
+            fecha_obj,
+        )
+        is not None
+    )
 
 
 def rango_periodo_recurrencia(
@@ -392,6 +652,9 @@ def rango_periodo_recurrencia(
     fecha_obj: date,
 ) -> tuple[str, str]:
     frec_limpia = (frecuencia or "").strip().lower()
+    if frec_limpia in ("fecha_unica", "personalizado"):
+        fecha_iso = fecha_obj.isoformat()
+        return fecha_iso, fecha_iso
     if frec_limpia in ("", "ninguna"):
         frec_limpia = "mensual"
 
@@ -423,37 +686,62 @@ def rango_periodo_recurrencia(
     )
 
 
+def _formatear_fecha_corta_latam(fecha_iso: str) -> str:
+    try:
+        f = date.fromisoformat(str(fecha_iso)[:10])
+    except ValueError:
+        return str(fecha_iso)
+    return f"{f.day:02d}/{f.month:02d}/{f.year}"
+
+
+def _describir_cuotas_personalizadas(frec_limpia: str, fechas_personalizadas: str) -> str:
+    try:
+        cuotas = normalizar_cuotas_personalizadas(fechas_personalizadas)
+    except ValueError:
+        return "Personalizado"
+    if not cuotas:
+        return "—"
+    if frec_limpia == "fecha_unica":
+        return f"Fecha fija · {_formatear_fecha_corta_latam(str(cuotas[0]['fecha']))}"
+    if len(cuotas) == 1:
+        return f"Personalizado · 1 fecha ({_formatear_fecha_corta_latam(str(cuotas[0]['fecha']))})"
+    hoy_iso = date.today().isoformat()
+    proxima = next((str(c["fecha"]) for c in cuotas if str(c["fecha"]) >= hoy_iso), str(cuotas[0]["fecha"]))
+    return f"Personalizado · {len(cuotas)} cuotas (próx. {_formatear_fecha_corta_latam(proxima)})"
+
+
+def _describir_frecuencia_constante(frec_limpia: str, dia_num: int, mes_recurrencia: int | None) -> str:
+    if frec_limpia == "mensual":
+        if dia_num == 1:
+            return "Mensual · todos los 1.º"
+        return "Mensual · fin de mes" if dia_num == 31 else f"Mensual · día {dia_num}"
+    if frec_limpia == "quincenal":
+        d1 = min(max(1, dia_num), 15)
+        return "Quincenal · día 15 y fin de mes" if d1 == 15 else f"Quincenal · días {d1} y {d1 + 14 if d1 == 1 else d1 + 15}"
+    if frec_limpia == "semanal":
+        return f"Semanal · cada {NOMBRES_DIAS_SEMANA[min(max(1, dia_num), 7) - 1]}"
+    if frec_limpia == "anual":
+        mes_num = min(max(1, int(mes_recurrencia or 1)), 12)
+        return f"Anual · {dia_num:02d}/{mes_num:02d}"
+    etiquetas_mes = {"bimestral": "Bimestral", "trimestral": "Trimestral"}
+    if frec_limpia in etiquetas_mes:
+        return f"{etiquetas_mes[frec_limpia]} · día {dia_num}"
+    return "—"
+
+
 def describir_recurrencia_categoria(
     frecuencia: str | None,
     dia_vencimiento: int | None,
     mes_recurrencia: int | None = None,
+    fechas_personalizadas: str = "",
 ) -> str:
+    frec_limpia = (frecuencia or "").strip().lower()
+    if frec_limpia in ("fecha_unica", "personalizado") or (not frec_limpia and fechas_personalizadas):
+        return _describir_cuotas_personalizadas(frec_limpia or "personalizado", fechas_personalizadas)
     if dia_vencimiento is None or int(dia_vencimiento) <= 0:
         return "—"
-
-    frec_limpia = (frecuencia or "").strip().lower()
-    if frec_limpia in ("", "ninguna"):
-        frec_limpia = "mensual"
-
-    dia_num = int(dia_vencimiento)
-    if frec_limpia == "mensual":
-        return f"Mensual · día {dia_num}"
-    if frec_limpia == "quincenal":
-        d1 = min(max(1, dia_num), 15)
-        if d1 == 15:
-            return "Quincenal · día 15 y fin de mes"
-        return f"Quincenal · días {d1} y {d1 + 14 if d1 == 1 else d1 + 15}"
-    if frec_limpia == "semanal":
-        indice = min(max(1, dia_num), 7) - 1
-        return f"Semanal · cada {NOMBRES_DIAS_SEMANA[indice]}"
-    if frec_limpia == "bimestral":
-        return f"Bimestral · día {dia_num}"
-    if frec_limpia == "trimestral":
-        return f"Trimestral · día {dia_num}"
-    if frec_limpia == "anual":
-        mes_num = min(max(1, int(mes_recurrencia or 1)), 12)
-        return f"Anual · {dia_num:02d}/{mes_num:02d}"
-    return "—"
+    modo = "mensual" if frec_limpia in ("", "ninguna") else frec_limpia
+    return _describir_frecuencia_constante(modo, int(dia_vencimiento), mes_recurrencia)
 
 
 __all__ = [
@@ -467,8 +755,14 @@ __all__ = [
     "buscar_moneda_catalogo",
     "categoria_vence_en_fecha",
     "describir_recurrencia_categoria",
+    "generar_fechas_frecuencia",
     "listar_catalogo_monedas",
     "listar_plantillas_categorias",
+    "normalizar_cuotas_personalizadas",
+    "normalizar_programacion_pago",
     "normalizar_recurrencia_categoria",
+    "obtener_ocurrencia_programada_en_fecha",
     "rango_periodo_recurrencia",
+    "repartir_monto_en_cuotas",
+    "serializar_cuotas_personalizadas",
 ]

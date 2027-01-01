@@ -417,6 +417,19 @@ class MotorTTS(QObject):
             siguiente = self._cola_pendiente.pop(0)
             self._hablar_cli_local(siguiente)
 
+    def _detener_proceso_cli(self) -> None:
+        if self._proceso_cli is None:
+            return
+        proceso = self._proceso_cli
+        self._proceso_cli = None
+        try:
+            if proceso.state() != QProcess.ProcessState.NotRunning:
+                proceso.kill()
+                proceso.waitForFinished(300)
+            proceso.deleteLater()
+        except Exception:
+            return
+
     def _hablar_cli_local(self, texto: str) -> bool:
         ruta_conf = self.gestor_ajustes.voz_ruta_binario_tts
         ruta = validar_binario_local_ejecutable(ruta_conf)
@@ -424,11 +437,12 @@ class MotorTTS(QObject):
             ruta = validar_binario_local_ejecutable("/usr/bin/spd-say")
         if ruta is None:
             return False
+        self._detener_proceso_cli()
         try:
             proceso = QProcess(self)
             nombre = ruta.name.lower()
             if "spd-say" in nombre:
-                proceso.start(str(ruta), [texto])
+                proceso.start(str(ruta), ["--", texto])
             else:
                 proceso.start(str(ruta), [])
                 if proceso.waitForStarted(2000):
@@ -468,12 +482,7 @@ class MotorTTS(QObject):
             except Exception:
                 pass
             self._tts = None
-        if self._proceso_cli is not None:
-            try:
-                self._proceso_cli.kill()
-            except Exception:
-                pass
-            self._proceso_cli = None
+        self._detener_proceso_cli()
 
 
 class CapturadorVozRAM(QObject):

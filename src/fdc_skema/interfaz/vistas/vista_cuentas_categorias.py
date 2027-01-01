@@ -457,6 +457,9 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
         self.categoria_moneda = QComboBox()
         self.categoria_presupuesto = CampoMontoContable(decimales=obtener_decimales_monto_ui())
         self.categoria_recurrencia = SelectorRecurrenciaCategoria()
+        self.categoria_recurrencia.establecer_proveedor_monto_referencia(
+            lambda: self.categoria_presupuesto.valor_decimal()
+        )
 
         formulario.addRow("Sugerencia rápida", self.categoria_plantilla)
         formulario.addRow("Nombre libre", self.categoria_nombre)
@@ -465,7 +468,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
         formulario.addRow("Grupo / clasificación libre", self.categoria_grupo)
         formulario.addRow("Divisa asignada", self.categoria_moneda)
         formulario.addRow("Presupuesto mensual", self.categoria_presupuesto)
-        formulario.addRow("Recurrencia / día fijo", self.categoria_recurrencia)
+        formulario.addRow("Agendamiento / Pagos", self.categoria_recurrencia)
         lay_sup.addLayout(formulario)
 
         self.etiqueta_modo_categoria = QLabel("Modo: Crear nueva categoría")
@@ -541,7 +544,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
 
     def _crear_categoria(self) -> None:
         try:
-            frec, dia, mes = self.categoria_recurrencia.obtener_recurrencia()
+            frec, dia, mes, fechas_pers = self.categoria_recurrencia.obtener_programacion()
             codigo_moneda = (
                 str(self.categoria_moneda.currentData() or self.categoria_moneda.currentText())
                 .strip()
@@ -558,6 +561,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
                 codigo_moneda=codigo_moneda,
                 frecuencia_recurrencia=frec,
                 mes_recurrencia=mes,
+                fechas_personalizadas=fechas_pers,
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
@@ -594,7 +598,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
         if id_categoria is None:
             return
         try:
-            frec, dia, mes = self.categoria_recurrencia.obtener_recurrencia()
+            frec, dia, mes, fechas_pers = self.categoria_recurrencia.obtener_programacion()
             codigo_moneda = (
                 str(self.categoria_moneda.currentData() or self.categoria_moneda.currentText())
                 .strip()
@@ -612,6 +616,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
                 codigo_moneda=codigo_moneda,
                 frecuencia_recurrencia=frec,
                 mes_recurrencia=mes,
+                fechas_personalizadas=fechas_pers,
             )
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
@@ -639,7 +644,8 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
         meta = self.tabla_categorias.item(fila, 0).data(Qt.ItemDataRole.UserRole)
         if not isinstance(meta, tuple) or len(meta) < 7:
             return
-        flujo_val, ambito_val, grupo_val, moneda_val, frec_val, dia_val, mes_val = meta
+        flujo_val, ambito_val, grupo_val, moneda_val, frec_val, dia_val, mes_val = meta[:7]
+        fechas_pers_val = str(meta[7]) if len(meta) >= 8 else ""
         self.categoria_nombre.setText(self.tabla_categorias.item(fila, 1).text())
         idx_flujo = self.categoria_flujo.findData(flujo_val)
         if idx_flujo >= 0:
@@ -662,6 +668,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
             str(frec_val),
             int(dia_val) or None,
             int(mes_val) or None,
+            fechas_pers_val,
         )
         self.etiqueta_modo_categoria.setText(
             f"✎ Editando categoría: {self.tabla_categorias.item(fila, 1).text()}"
@@ -673,7 +680,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
         simbolo_princ: str,
     ) -> None:
         hoy = date.today()
-        impuestos = self.servicio_finanzas.calcular_balance_impuestos(hoy.year, hoy.month, ambito)
+        impuestos = self.servicio_finanzas.calcular_saldo_impuestos(hoy.year, hoy.month, ambito)
         self.etiqueta_impuestos.setText(
             f"Balance de impuestos del mes ({hoy.month:02d}/{hoy.year}): "
             f"cobrado {formatear_dinero(impuestos['impuesto_cobrado'], simbolo_princ)} · "
@@ -744,6 +751,7 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
             frec_raw = str(categoria["frecuencia_recurrencia"] or "ninguna")
             dia_raw = int(categoria["dia_vencimiento"] or 0)
             mes_raw = int(categoria["mes_recurrencia"] or 0)
+            fechas_raw = str(categoria["fechas_personalizadas"] or "")
             valores = (
                 str(categoria["id"]),
                 str(categoria["nombre"]),
@@ -752,14 +760,14 @@ class VistaCuentasCategorias(VistaPanelFinancieroBase):
                 ETIQUETAS_GRUPO.get(grupo_raw, grupo_raw.capitalize()),
                 moneda_raw,
                 formatear_monto_contable(categoria["presupuesto_mensual"], dec),
-                describir_recurrencia_categoria(frec_raw, dia_raw or None, mes_raw or None),
+                describir_recurrencia_categoria(frec_raw, dia_raw or None, mes_raw or None, fechas_raw),
             )
             for columna, texto in enumerate(valores):
                 item = QTableWidgetItem(texto)
                 if columna == 0:
                     item.setData(
                         Qt.ItemDataRole.UserRole,
-                        (flujo_raw, ambito_raw, grupo_raw, moneda_raw, frec_raw, dia_raw, mes_raw),
+                        (flujo_raw, ambito_raw, grupo_raw, moneda_raw, frec_raw, dia_raw, mes_raw, fechas_raw),
                     )
                 self.tabla_categorias.setItem(indice, columna, item)
 

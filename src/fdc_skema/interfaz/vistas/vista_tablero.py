@@ -29,6 +29,7 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     formatear_dinero_mapa,
 )
 from fdc_skema.nucleo.base_datos import convertir_a_decimal
+from fdc_skema.nucleo.catalogo_monedas import describir_recurrencia_categoria
 
 
 class VistaTablero(QWidget):
@@ -265,6 +266,11 @@ class VistaTablero(QWidget):
         self.diseno_barras.addStretch(1)
 
         self.lista_alertas.clear()
+        incompletos = self.servicio_finanzas.contar_registros_incompletos(ambito)
+        if incompletos > 0:
+            self.lista_alertas.addItem(
+                f"Actividades financieras sin cuenta asignada: {incompletos} (revisa Kanban o Movimientos)"
+            )
         pendientes = int(resumen.get("cantidad_pendientes", 0))
         if pendientes > 0:
             self.lista_alertas.addItem(
@@ -278,16 +284,23 @@ class VistaTablero(QWidget):
                 f"({articulo['existencia_actual']} ≤ {articulo['existencia_minima']})"
             )
         for categoria in self.servicio_finanzas.listar_categorias(ambito=ambito):
-            dia = categoria["dia_vencimiento"]
-            if dia:
-                self.lista_alertas.addItem(
-                    f"Pago fijo: {categoria['nombre']} — día {int(dia)} de cada mes"
-                )
+            desc_cat = describir_recurrencia_categoria(
+                str(categoria["frecuencia_recurrencia"] or "ninguna"),
+                int(categoria["dia_vencimiento"]) if categoria["dia_vencimiento"] else None,
+                int(categoria["mes_recurrencia"]) if categoria["mes_recurrencia"] else None,
+                str(categoria["fechas_personalizadas"] or ""),
+            )
+            if desc_cat != "—":
+                self.lista_alertas.addItem(f"Pago agendado: {categoria['nombre']} — {desc_cat}")
         for deuda in self.servicio_finanzas.listar_deudas(ambito):
-            if deuda["dia_corte"]:
-                self.lista_alertas.addItem(
-                    f"Corte de deuda: {deuda['nombre']} — día {int(deuda['dia_corte'])}"
-                )
+            desc_d = describir_recurrencia_categoria(
+                str(deuda["frecuencia_recurrencia"] or "ninguna"),
+                int(deuda["dia_corte"]) if deuda["dia_corte"] else None,
+                int(deuda["mes_recurrencia"]) if deuda["mes_recurrencia"] else None,
+                str(deuda["fechas_personalizadas"] or ""),
+            )
+            if desc_d != "—":
+                self.lista_alertas.addItem(f"Pago de deuda: {deuda['nombre']} — {desc_d}")
         for meta in self.servicio_finanzas.listar_metas(ambito=ambito):
             if meta["fecha_meta"]:
                 self.lista_alertas.addItem(

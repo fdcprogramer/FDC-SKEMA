@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from fdc_skema.nucleo.base_datos import (
@@ -26,7 +26,8 @@ from fdc_skema.nucleo.base_datos import (
 )
 from fdc_skema.nucleo.catalogo_monedas import (
     buscar_moneda_catalogo,
-    normalizar_recurrencia_categoria,
+    normalizar_cuotas_personalizadas,
+    normalizar_programacion_pago,
 )
 
 TIPOS_MOVIMIENTO_VALIDOS = ("ingreso", "gasto", "transferencia")
@@ -757,6 +758,7 @@ class ServicioFinanzas:
         codigo_moneda: str | None = None,
         frecuencia_recurrencia: str | None = None,
         mes_recurrencia: int | None = None,
+        fechas_personalizadas: str = "",
     ) -> int:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -766,10 +768,11 @@ class ServicioFinanzas:
             raise ValueError("El flujo de la categoría debe ser ingreso, gasto, ahorro o transferencia.")
         grupo_limpio = grupo_presupuesto.strip().lower() or "necesidad"
         moneda = self._resolver_codigo_moneda(codigo_moneda)
-        frec_norm, dia_norm, mes_norm = normalizar_recurrencia_categoria(
+        frec_norm, dia_norm, mes_norm, fechas_norm = normalizar_programacion_pago(
             frecuencia_recurrencia,
             dia_vencimiento,
             mes_recurrencia,
+            fechas_personalizadas,
         )
 
         with self.gestor_bd.conectar() as conexion:
@@ -777,8 +780,9 @@ class ServicioFinanzas:
                 """
                 INSERT INTO categorias
                 (nombre, flujo, ambito, grupo_presupuesto, presupuesto_mensual,
-                 dia_vencimiento, codigo_moneda, frecuencia_recurrencia, mes_recurrencia)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 dia_vencimiento, codigo_moneda, frecuencia_recurrencia, mes_recurrencia,
+                 fechas_personalizadas)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     nombre_limpio,
@@ -790,6 +794,7 @@ class ServicioFinanzas:
                     moneda,
                     frec_norm,
                     mes_norm,
+                    fechas_norm,
                 ),
             )
             return int(cursor.lastrowid or 0)
@@ -806,6 +811,7 @@ class ServicioFinanzas:
         codigo_moneda: str | None = None,
         frecuencia_recurrencia: str | None = None,
         mes_recurrencia: int | None = None,
+        fechas_personalizadas: str = "",
     ) -> None:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
@@ -814,10 +820,11 @@ class ServicioFinanzas:
         if flujo_limpio not in FLUJOS_CATEGORIA_VALIDOS:
             raise ValueError("El flujo de la categoría debe ser ingreso, gasto, ahorro o transferencia.")
         grupo_limpio = grupo_presupuesto.strip().lower() or "necesidad"
-        frec_norm, dia_norm, mes_norm = normalizar_recurrencia_categoria(
+        frec_norm, dia_norm, mes_norm, fechas_norm = normalizar_programacion_pago(
             frecuencia_recurrencia,
             dia_vencimiento,
             mes_recurrencia,
+            fechas_personalizadas,
         )
 
         with self.gestor_bd.conectar() as conexion:
@@ -840,7 +847,7 @@ class ServicioFinanzas:
                 UPDATE categorias SET
                     nombre = ?, flujo = ?, ambito = ?, grupo_presupuesto = ?,
                     presupuesto_mensual = ?, dia_vencimiento = ?, codigo_moneda = ?,
-                    frecuencia_recurrencia = ?, mes_recurrencia = ?
+                    frecuencia_recurrencia = ?, mes_recurrencia = ?, fechas_personalizadas = ?
                 WHERE id = ?;
                 """,
                 (
@@ -853,6 +860,7 @@ class ServicioFinanzas:
                     moneda,
                     frec_norm,
                     mes_norm,
+                    fechas_norm,
                     id_categoria,
                 ),
             )
@@ -1382,6 +1390,45 @@ class ServicioFinanzas:
 
             return id_movimiento
 
+    def agregar_movimientos_programados(
+        self,
+        datos_base: dict[str, object],
+        cuotas: list[dict[str, object]],
+    ) -> list[int]:
+        """Registra en una única transacción atómica una serie de movimientos por fecha/cuota."""
+        plan = normalizar_cuotas_personalizadas(cuotas)
+        if not plan:
+            raise ValueError("Debes indicar al menos una fecha de pago para programar el movimiento.")
+        total = len(plan)
+        hoy_iso = date.today().isoformat()
+        estado_base = str(datos_base.get("estado_pago") or "pendiente")
+        desc_base = str(datos_base.get("descripcion") or "").strip()
+        ids_creados: list[int] = []
+        with self.gestor_bd.conectar():
+            for item in plan:
+                indice = int(item["cuota"])
+                fecha_cuota = str(item["fecha"])
+                monto_cuota = str(item["monto"]) if item["monto"] else str(datos_base.get("monto", "0.00"))
+                estado_cuota = estado_base
+                if total > 1 and estado_base == "pagado" and fecha_cuota > hoy_iso:
+                    estado_cuota = "pendiente"
+                desc_cuota = desc_base
+                if total > 1:
+                    desc_cuota = f"{desc_base} (Cuota {indice}/{total})" if desc_base else f"Cuota {indice}/{total}"
+                carga = dict(datos_base)
+                carga.update(
+                    {
+                        "fecha": fecha_cuota,
+                        "monto": monto_cuota,
+                        "estado_pago": estado_cuota,
+                        "descripcion": desc_cuota,
+                        "cuota_actual": indice if total > 1 else datos_base.get("cuota_actual"),
+                        "cuotas_totales": total if total > 1 else datos_base.get("cuotas_totales"),
+                    }
+                )
+                ids_creados.append(self.agregar_movimiento(**carga))
+        return ids_creados
+
     def editar_movimiento(self, id_movimiento: int, nuevos_datos: dict[str, object]) -> None:
         campos_editables = {
             "fecha", "fecha_pago", "tipo", "ambito", "estado_pago", "id_categoria",
@@ -1676,7 +1723,7 @@ class ServicioFinanzas:
             referencia=referencia,
         )
 
-    def calcular_balance_impuestos(
+    def calcular_saldo_impuestos(
         self,
         anio: int,
         mes: int,
@@ -1922,11 +1969,19 @@ class ServicioFinanzas:
         ambito: str = "personal",
         dia_corte: int | None = None,
         codigo_moneda: str | None = None,
+        frecuencia_recurrencia: str | None = None,
+        mes_recurrencia: int | None = None,
+        fechas_personalizadas: str = "",
     ) -> int:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
             raise ValueError("El nombre de la deuda no puede estar vacío.")
-        dia_validado = self._validar_dia_mes(dia_corte, "día de corte")
+        frec_norm, dia_validado, mes_norm, fechas_norm = normalizar_programacion_pago(
+            frecuencia_recurrencia,
+            dia_corte,
+            mes_recurrencia,
+            fechas_personalizadas,
+        )
         moneda = self._resolver_codigo_moneda(codigo_moneda)
 
         with self.gestor_bd.conectar() as conexion:
@@ -1934,8 +1989,9 @@ class ServicioFinanzas:
                 """
                 INSERT INTO deudas
                 (nombre, ambito, saldo_pendiente, tasa_interes_anual,
-                 pago_minimo_mensual, dia_corte, codigo_moneda)
-                VALUES (?, ?, ?, ?, ?, ?, ?);
+                 pago_minimo_mensual, dia_corte, frecuencia_recurrencia,
+                 mes_recurrencia, fechas_personalizadas, codigo_moneda)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     nombre_limpio,
@@ -1944,6 +2000,9 @@ class ServicioFinanzas:
                     formatear_texto_moneda(tasa_interes_anual),
                     formatear_texto_moneda(pago_minimo_mensual),
                     dia_validado,
+                    frec_norm,
+                    mes_norm,
+                    fechas_norm,
                     moneda,
                 ),
             )
@@ -1959,11 +2018,19 @@ class ServicioFinanzas:
         ambito: str = "personal",
         dia_corte: int | None = None,
         codigo_moneda: str | None = None,
+        frecuencia_recurrencia: str | None = None,
+        mes_recurrencia: int | None = None,
+        fechas_personalizadas: str = "",
     ) -> None:
         nombre_limpio = nombre.strip()
         if not nombre_limpio:
             raise ValueError("El nombre de la deuda no puede estar vacío.")
-        dia_validado = self._validar_dia_mes(dia_corte, "día de corte")
+        frec_norm, dia_validado, mes_norm, fechas_norm = normalizar_programacion_pago(
+            frecuencia_recurrencia,
+            dia_corte,
+            mes_recurrencia,
+            fechas_personalizadas,
+        )
         moneda = self._resolver_codigo_moneda(codigo_moneda)
 
         with self.gestor_bd.conectar() as conexion:
@@ -1971,7 +2038,8 @@ class ServicioFinanzas:
                 """
                 UPDATE deudas SET
                     nombre = ?, ambito = ?, saldo_pendiente = ?, tasa_interes_anual = ?,
-                    pago_minimo_mensual = ?, dia_corte = ?, codigo_moneda = ?
+                    pago_minimo_mensual = ?, dia_corte = ?, frecuencia_recurrencia = ?,
+                    mes_recurrencia = ?, fechas_personalizadas = ?, codigo_moneda = ?
                 WHERE id = ?;
                 """,
                 (
@@ -1981,6 +2049,9 @@ class ServicioFinanzas:
                     formatear_texto_moneda(tasa_interes_anual),
                     formatear_texto_moneda(pago_minimo_mensual),
                     dia_validado,
+                    frec_norm,
+                    mes_norm,
+                    fechas_norm,
                     moneda,
                     id_deuda,
                 ),
@@ -2586,7 +2657,7 @@ class ServicioFinanzas:
         consolidado = self.calcular_patrimonio_consolidado(ambito)
         serie_6 = self.obtener_serie_mensual(6, ambito=ambito, hasta_anio=anio, hasta_mes=mes)
         salud = self.obtener_distribucion_50_30_20(anio, mes, ambito or "personal")
-        impuestos = self.calcular_balance_impuestos(anio, mes, ambito)
+        impuestos = self.calcular_saldo_impuestos(anio, mes, ambito)
 
         ingresos_out = totales["ingresos"]
         gastos_out = totales["gastos"]
@@ -3226,6 +3297,420 @@ class ServicioFinanzas:
             "cantidad_sin_conciliar": cantidad_sin_conciliar,
             "lineas": lineas,
         }
+
+    # ------------------------------------------------------------------
+    # Captura financiera rápida desde widget y registros incompletos
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _construir_metadatos_kanban_incompleto(
+        fecha_limpia: str,
+        tipo_limpio: str,
+        monto_txt: str,
+        moneda: str,
+        nota_limpia: str,
+        ref_limpia: str,
+    ) -> tuple[str, str, str]:
+        hoy = date.today()
+        mes_actual = f"{hoy.year:04d}-{hoy.month:02d}"
+        mes_ref = mes_actual if fecha_limpia[:7] <= mes_actual else fecha_limpia[:7]
+        etiqueta_tipo = "Egreso" if tipo_limpio == "gasto" else "Ingreso"
+        nota_resumen = nota_limpia or "Sin detalle"
+        titulo_kanban = (
+            f"⚠ Actividad no completada (falta cuenta) — {etiqueta_tipo} {monto_txt} {moneda}: {nota_resumen}"
+        )
+        motivo_falta = "de donde salió el dinero" if tipo_limpio == "gasto" else "donde ingresó el dinero"
+        detalle_kanban = f"Fecha: {fecha_limpia} · Falta asignar la cuenta afectada ({motivo_falta})."
+        if ref_limpia:
+            detalle_kanban += f" · Ref: {ref_limpia}"
+        return mes_ref, titulo_kanban, detalle_kanban
+
+    def calcular_tasa_hacia_moneda_cuenta(
+        self,
+        moneda_movimiento: str,
+        moneda_cuenta: str,
+        cache_tasas_usd: dict[str, str | Decimal] | None = None,
+    ) -> Decimal:
+        """Devuelve la tasa exacta para convertir 1 unidad del movimiento a la moneda de la cuenta."""
+        orig = str(moneda_movimiento or "").strip().upper()
+        dest = str(moneda_cuenta or "").strip().upper()
+        if not orig or not dest or orig == dest:
+            return UNO_TASA
+        try:
+            tasa = self.convertir_entre_monedas(
+                Decimal("1"),
+                orig,
+                dest,
+                cache_tasas_usd=cache_tasas_usd,
+                decimales=6,
+            )
+            return tasa if tasa > CERO_TASA else UNO_TASA
+        except ValueError:
+            return UNO_TASA
+
+    def _resolver_tasa_movimiento_cuenta(
+        self,
+        moneda_movimiento: str,
+        moneda_cuenta: str,
+        tasa_cambio: str | Decimal | None,
+        cache_tasas_usd: dict[str, str | Decimal] | None,
+    ) -> Decimal:
+        if moneda_movimiento == moneda_cuenta:
+            return UNO_TASA
+        if tasa_cambio is not None and str(tasa_cambio).strip():
+            return self._validar_tasa_positiva(tasa_cambio)
+        return self.calcular_tasa_hacia_moneda_cuenta(
+            moneda_movimiento,
+            moneda_cuenta,
+            cache_tasas_usd=cache_tasas_usd,
+        )
+
+    def _registrar_captura_directa_widget(
+        self,
+        fecha_limpia: str,
+        tipo_limpio: str,
+        ambito_limpio: str,
+        monto_dec: Decimal,
+        moneda: str,
+        nota_limpia: str,
+        ref_limpia: str,
+        id_cuenta_origen: int,
+        id_categoria: int | None,
+        tasa_cambio: str | Decimal | None,
+        cache_tasas_usd: dict[str, str | Decimal] | None,
+    ) -> dict[str, object]:
+        with self.gestor_bd.conectar() as conexion:
+            fila_cta = conexion.execute(
+                "SELECT codigo_moneda FROM cuentas WHERE id = ?;",
+                (int(id_cuenta_origen),),
+            ).fetchone()
+        if fila_cta is None:
+            raise ValueError("La cuenta seleccionada no existe.")
+        moneda_cta = str(fila_cta["codigo_moneda"]).strip().upper()
+        tasa_final = self._resolver_tasa_movimiento_cuenta(
+            moneda, moneda_cta, tasa_cambio, cache_tasas_usd
+        )
+        id_mov = self.agregar_movimiento(
+            fecha=fecha_limpia,
+            tipo=tipo_limpio,
+            id_cuenta_origen=int(id_cuenta_origen),
+            monto=monto_dec,
+            ambito=ambito_limpio,
+            estado_pago="pagado",
+            id_categoria=id_categoria,
+            codigo_moneda=moneda,
+            tasa_cambio=tasa_final,
+            descripcion=nota_limpia,
+            referencia=ref_limpia,
+            etiqueta="widget_rapido",
+        )
+        return {
+            "estado": "completo",
+            "movimiento_id": id_mov,
+            "registro_incompleto_id": None,
+            "tarjeta_kanban_id": None,
+        }
+
+    def registrar_captura_rapida_widget(
+        self,
+        fecha: str,
+        tipo: str,
+        ambito: str,
+        monto: str | Decimal,
+        codigo_moneda: str | None = None,
+        destinatario_nota: str = "",
+        id_cuenta_origen: int | None = None,
+        id_categoria: int | None = None,
+        medio_referencia: str = "",
+        tasa_cambio: str | Decimal | None = None,
+        cache_tasas_usd: dict[str, str | Decimal] | None = None,
+    ) -> dict[str, object]:
+        """Registra un ingreso/egreso rápido; si falta la cuenta, crea pendiente y tarjeta Kanban."""
+        fecha_limpia = self._validar_fecha(fecha)
+        tipo_limpio = str(tipo or "").strip().lower()
+        if tipo_limpio not in ("ingreso", "gasto"):
+            raise ValueError("La captura rápida solo admite ingreso o gasto.")
+        ambito_limpio = str(ambito or "personal").strip().lower()
+        if ambito_limpio not in ("personal", "negocio"):
+            raise ValueError("El ámbito debe ser 'personal' o 'negocio'.")
+        monto_dec = convertir_a_decimal(monto)
+        if monto_dec <= CERO_MONEDA:
+            raise ValueError("El monto debe ser mayor que cero.")
+        moneda = self._resolver_codigo_moneda(codigo_moneda)
+        nota_limpia = str(destinatario_nota or "").strip()
+        ref_limpia = str(medio_referencia or "").strip()
+
+        if id_cuenta_origen is not None:
+            return self._registrar_captura_directa_widget(
+                fecha_limpia,
+                tipo_limpio,
+                ambito_limpio,
+                monto_dec,
+                moneda,
+                nota_limpia,
+                ref_limpia,
+                int(id_cuenta_origen),
+                id_categoria,
+                tasa_cambio,
+                cache_tasas_usd,
+            )
+
+        ahora = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        monto_txt = formatear_texto_moneda(monto_dec)
+        mes_ref, titulo_kanban, detalle_kanban = self._construir_metadatos_kanban_incompleto(
+            fecha_limpia, tipo_limpio, monto_txt, moneda, nota_limpia, ref_limpia
+        )
+
+        from fdc_skema.nucleo.servicio_kanban import ServicioKanban
+
+        with self.gestor_bd.conectar() as conexion:
+            cur = conexion.execute(
+                """
+                INSERT INTO registros_financieros_incompletos (
+                    fecha, tipo, ambito, monto, codigo_moneda,
+                    destinatario_nota, medio_referencia, completado, creado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?);
+                """,
+                (
+                    fecha_limpia,
+                    tipo_limpio,
+                    ambito_limpio,
+                    monto_txt,
+                    moneda,
+                    nota_limpia,
+                    ref_limpia,
+                    ahora,
+                ),
+            )
+            id_inc = int(cur.lastrowid or 0)
+            id_tarjeta = ServicioKanban(self.gestor_bd).crear_tarjeta(
+                ambito=ambito_limpio,
+                titulo=titulo_kanban,
+                mes_referencia=mes_ref,
+                prioridad="alta",
+                detalle=detalle_kanban,
+                fecha_limite=fecha_limpia,
+                registro_incompleto_id=id_inc,
+            )
+            conexion.execute(
+                "UPDATE registros_financieros_incompletos SET tarjeta_kanban_id = ? WHERE id = ?;",
+                (id_tarjeta, id_inc),
+            )
+
+        return {
+            "estado": "incompleto",
+            "movimiento_id": None,
+            "registro_incompleto_id": id_inc,
+            "tarjeta_kanban_id": id_tarjeta,
+        }
+
+    def listar_registros_incompletos(
+        self,
+        ambito: str | None = None,
+        fecha: str | None = None,
+        solo_pendientes: bool = True,
+    ) -> list[sqlite3.Row]:
+        """Lista los registros financieros rápidos pendientes o completados."""
+        ambito_param = ambito.strip().lower() if (ambito and ambito.strip()) else None
+        fecha_param = self._validar_fecha(fecha) if (fecha and fecha.strip()) else None
+        solo_param = 1 if solo_pendientes else 0
+        with self.gestor_bd.conectar() as conexion:
+            return conexion.execute(
+                """
+                SELECT *
+                FROM registros_financieros_incompletos
+                WHERE (? IS NULL OR ambito = ?)
+                  AND (? IS NULL OR fecha = ?)
+                  AND (? = 0 OR completado = 0)
+                ORDER BY fecha DESC, id DESC;
+                """,
+                (ambito_param, ambito_param, fecha_param, fecha_param, solo_param),
+            ).fetchall()
+
+    def obtener_registro_incompleto(self, id_registro: int) -> sqlite3.Row | None:
+        with self.gestor_bd.conectar() as conexion:
+            return conexion.execute(
+                "SELECT * FROM registros_financieros_incompletos WHERE id = ?;",
+                (int(id_registro),),
+            ).fetchone()
+
+    def contar_registros_incompletos(self, ambito: str | None = None) -> int:
+        ambito_param = ambito.strip().lower() if (ambito and ambito.strip()) else None
+        with self.gestor_bd.conectar() as conexion:
+            fila = conexion.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM registros_financieros_incompletos
+                WHERE completado = 0
+                  AND (? IS NULL OR ambito = ?);
+                """,
+                (ambito_param, ambito_param),
+            ).fetchone()
+        return int(fila["total"] or 0) if fila is not None else 0
+
+    def completar_registro_incompleto(
+        self,
+        id_registro: int,
+        id_cuenta_origen: int,
+        id_categoria: int | None = None,
+        destinatario_nota: str | None = None,
+        medio_referencia: str | None = None,
+        fecha_pago: str | None = None,
+        tasa_cambio: str | Decimal | None = None,
+        cache_tasas_usd: dict[str, str | Decimal] | None = None,
+    ) -> int:
+        """Asigna cuenta a un registro incompleto, crea el movimiento real y cierra su tarjeta Kanban."""
+        from fdc_skema.nucleo.servicio_kanban import COLUMNAS_KANBAN
+
+        with self.gestor_bd.conectar() as conexion:
+            fila = conexion.execute(
+                "SELECT * FROM registros_financieros_incompletos WHERE id = ?;",
+                (int(id_registro),),
+            ).fetchone()
+            if fila is None:
+                raise ValueError("El registro financiero pendiente no existe.")
+            if int(fila["completado"] or 0) == 1:
+                raise ValueError("Este registro financiero ya fue completado.")
+            cuenta = conexion.execute(
+                "SELECT id, nombre, codigo_moneda FROM cuentas WHERE id = ?;",
+                (int(id_cuenta_origen),),
+            ).fetchone()
+            if cuenta is None:
+                raise ValueError("La cuenta seleccionada no existe.")
+
+            moneda_mov = str(fila["codigo_moneda"]).strip().upper()
+            moneda_cta = str(cuenta["codigo_moneda"]).strip().upper()
+            tasa_final = self._resolver_tasa_movimiento_cuenta(
+                moneda_mov, moneda_cta, tasa_cambio, cache_tasas_usd
+            )
+            nota_final = (
+                str(fila["destinatario_nota"] or "")
+                if destinatario_nota is None
+                else str(destinatario_nota).strip()
+            )
+            ref_final = (
+                str(fila["medio_referencia"] or "")
+                if medio_referencia is None
+                else str(medio_referencia).strip()
+            )
+            fecha_mov = str(fila["fecha"])
+            fecha_pago_final = (
+                self._validar_fecha(fecha_pago) if (fecha_pago and fecha_pago.strip()) else fecha_mov
+            )
+            id_mov = self.agregar_movimiento(
+                fecha=fecha_mov,
+                fecha_pago=fecha_pago_final,
+                tipo=str(fila["tipo"]),
+                id_cuenta_origen=int(id_cuenta_origen),
+                monto=str(fila["monto"]),
+                ambito=str(fila["ambito"]),
+                estado_pago="pagado",
+                id_categoria=id_categoria,
+                codigo_moneda=moneda_mov,
+                tasa_cambio=tasa_final,
+                descripcion=nota_final,
+                referencia=ref_final,
+                etiqueta="widget_completado",
+            )
+            conexion.execute(
+                """
+                UPDATE registros_financieros_incompletos
+                SET completado = 1,
+                    movimiento_id = ?,
+                    destinatario_nota = ?,
+                    medio_referencia = ?
+                WHERE id = ?;
+                """,
+                (id_mov, nota_final, ref_final, int(id_registro)),
+            )
+            id_tarjeta = fila["tarjeta_kanban_id"]
+            if id_tarjeta:
+                self._cerrar_tarjeta_incompleto(
+                    conexion,
+                    int(id_tarjeta),
+                    str(fila["ambito"]),
+                    str(cuenta["nombre"]),
+                    COLUMNAS_KANBAN,
+                )
+            return id_mov
+
+    @staticmethod
+    def _cerrar_tarjeta_incompleto(
+        conexion: object,
+        id_tarjeta: int,
+        ambito: str,
+        nombre_cuenta: str,
+        columnas_kanban: dict[str, tuple[str, str, str]],
+    ) -> None:
+        fila_t = conexion.execute(
+            "SELECT titulo, detalle FROM tablero_kanban WHERE id = ?;",
+            (id_tarjeta,),
+        ).fetchone()
+        if fila_t is None:
+            return
+        columna_final = columnas_kanban.get(ambito, columnas_kanban["personal"])[2]
+        fila_ord = conexion.execute(
+            """
+            SELECT COALESCE(MAX(orden), 0) AS max_orden
+            FROM tablero_kanban
+            WHERE ambito = ? AND columna = ? AND archivado = 0;
+            """,
+            (ambito, columna_final),
+        ).fetchone()
+        nuevo_orden = int(fila_ord["max_orden"] or 0) + 1
+        titulo_ant = str(fila_t["titulo"] or "")
+        titulo_nuevo = titulo_ant.replace(
+            "⚠ Actividad no completada (falta cuenta) — ",
+            "✓ Completado — ",
+        )
+        if titulo_nuevo == titulo_ant and not titulo_ant.startswith("✓"):
+            titulo_nuevo = f"✓ {titulo_ant}"
+        detalle_nuevo = f"{str(fila_t['detalle'] or '').strip()} · Cuenta asignada: {nombre_cuenta}."
+        conexion.execute(
+            """
+            UPDATE tablero_kanban
+            SET columna = ?, orden = ?, titulo = ?, detalle = ?
+            WHERE id = ?;
+            """,
+            (columna_final, nuevo_orden, titulo_nuevo, detalle_nuevo.strip(" ·"), id_tarjeta),
+        )
+
+    def posponer_registro_incompleto(self, id_registro: int, nueva_fecha: str) -> None:
+        fecha_limpia = self._validar_fecha(nueva_fecha)
+        with self.gestor_bd.conectar() as conexion:
+            fila = conexion.execute(
+                "SELECT tarjeta_kanban_id FROM registros_financieros_incompletos WHERE id = ?;",
+                (int(id_registro),),
+            ).fetchone()
+            if fila is None:
+                raise ValueError("El registro financiero pendiente no existe.")
+            conexion.execute(
+                "UPDATE registros_financieros_incompletos SET fecha = ? WHERE id = ?;",
+                (fecha_limpia, int(id_registro)),
+            )
+            if fila["tarjeta_kanban_id"]:
+                conexion.execute(
+                    "UPDATE tablero_kanban SET fecha_limite = ? WHERE id = ?;",
+                    (fecha_limpia, int(fila["tarjeta_kanban_id"])),
+                )
+
+    def eliminar_registro_incompleto(self, id_registro: int) -> None:
+        with self.gestor_bd.conectar() as conexion:
+            fila = conexion.execute(
+                "SELECT tarjeta_kanban_id FROM registros_financieros_incompletos WHERE id = ?;",
+                (int(id_registro),),
+            ).fetchone()
+            if fila is None:
+                return
+            id_tarjeta = fila["tarjeta_kanban_id"]
+            conexion.execute(
+                "DELETE FROM registros_financieros_incompletos WHERE id = ?;",
+                (int(id_registro),),
+            )
+            if id_tarjeta:
+                conexion.execute(
+                    "DELETE FROM tablero_kanban WHERE id = ?;",
+                    (int(id_tarjeta),),
+                )
 
 
 __all__ = [

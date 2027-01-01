@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from fdc_skema.interfaz.componentes.dialogo_completar_incompleto import (
+    DialogoCompletarRegistroIncompleto,
+)
 from fdc_skema.interfaz.vistas._ayudantes import crear_divisor_vista
 from fdc_skema.nucleo.servicio_documentos import ServicioDocumentos
 from fdc_skema.nucleo.servicio_kanban import (
@@ -49,6 +52,7 @@ class _BarraTarjetaKanban(QFrame):
         al_mover,
         al_editar,
         al_archivar,
+        al_completar_incompleto=None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -110,6 +114,21 @@ class _BarraTarjetaKanban(QFrame):
         btn_edit.setToolTip("Edición rápida")
         btn_edit.clicked.connect(lambda: al_editar(self.tarjeta))
         diseno.addWidget(btn_edit)
+
+        if (
+            al_completar_incompleto is not None
+            and tarjeta.get("registro_incompleto_id")
+            and not int(tarjeta.get("incompleto_resuelto") or 0)
+            and not es_ultima_col
+        ):
+            btn_comp = QPushButton("Completar cuenta…")
+            btn_comp.setStyleSheet(
+                "background-color: #F59E0B; color: #111827; font-weight: 700; padding: 3px 6px;"
+            )
+            btn_comp.setToolTip("Asignar cuenta afectada para registrar el movimiento real")
+            id_inc = int(tarjeta["registro_incompleto_id"])
+            btn_comp.clicked.connect(lambda _ok=False, i=id_inc: al_completar_incompleto(i))
+            diseno.addWidget(btn_comp)
 
         if es_ultima_col:
             btn_arch = QPushButton("Archivar")
@@ -208,7 +227,7 @@ class VistaKanban(QWidget):
             "kanban_divisor_columnas",
             [300, 300, 300],
         )
-        for indice in range(3):
+        for _indice in range(3):
             panel_col = QFrame()
             panel_col.setFrameShape(QFrame.Shape.StyledPanel)
             lay_col = QVBoxLayout(panel_col)
@@ -309,6 +328,17 @@ class VistaKanban(QWidget):
         self.refrescar_datos(self._ambito)
         self.cambio_registrado.emit()
 
+    def _completar_registro_desde_kanban(self, id_registro: int) -> None:
+        dialogo = DialogoCompletarRegistroIncompleto(
+            self.servicio_finanzas,
+            id_registro=id_registro,
+            gestor_ajustes=self.gestor_ajustes,
+            parent=self,
+        )
+        if dialogo.exec() == DialogoCompletarRegistroIncompleto.DialogCode.Accepted:
+            self.refrescar_datos(self._ambito)
+            self.cambio_registrado.emit()
+
     def _archivar_terminados(self) -> None:
         mes = self.ed_mes.text().strip() if self._ambito == "personal" else ""
         self.servicio_kanban.archivar_terminadas(self._ambito, mes_referencia=mes)
@@ -398,6 +428,7 @@ class VistaKanban(QWidget):
                     al_mover=self._mover_tarjeta,
                     al_editar=self._editar_tarjeta,
                     al_archivar=self._archivar_tarjeta,
+                    al_completar_incompleto=self._completar_registro_desde_kanban,
                 )
                 barra.seleccionada.connect(self._al_seleccionar_tarjeta)
                 lay.addWidget(barra)
