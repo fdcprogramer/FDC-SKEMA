@@ -9,6 +9,7 @@ monetaria opera exclusivamente con Decimal y redondeo ROUND_HALF_UP.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -64,6 +65,16 @@ TABLAS_REFERENCIA_MONEDA = (
     ("deudas", "deudas"),
     ("elementos_patrimonio", "elementos patrimoniales"),
     ("metas_ahorro", "metas de ahorro"),
+)
+
+CONSULTAS_REFERENCIA_MONEDA: tuple[tuple[str, str], ...] = (
+    ("SELECT COUNT(*) FROM cuentas WHERE codigo_moneda = ?;", "cuentas"),
+    ("SELECT COUNT(*) FROM categorias WHERE codigo_moneda = ?;", "categorías"),
+    ("SELECT COUNT(*) FROM movimientos WHERE codigo_moneda = ?;", "movimientos"),
+    ("SELECT COUNT(*) FROM inventario WHERE codigo_moneda = ?;", "artículos de inventario"),
+    ("SELECT COUNT(*) FROM deudas WHERE codigo_moneda = ?;", "deudas"),
+    ("SELECT COUNT(*) FROM elementos_patrimonio WHERE codigo_moneda = ?;", "elementos patrimoniales"),
+    ("SELECT COUNT(*) FROM metas_ahorro WHERE codigo_moneda = ?;", "metas de ahorro"),
 )
 
 
@@ -257,12 +268,9 @@ class ServicioFinanzas:
             if fila is None:
                 return
 
-            for tabla, etiqueta in TABLAS_REFERENCIA_MONEDA:
+            for consulta_sql, etiqueta in CONSULTAS_REFERENCIA_MONEDA:
                 usados = int(
-                    conexion.execute(
-                        f"SELECT COUNT(*) FROM {tabla} WHERE codigo_moneda = ?;",
-                        (codigo_limpio,),
-                    ).fetchone()[0]
+                    conexion.execute(consulta_sql, (codigo_limpio,)).fetchone()[0]
                 )
                 if usados > 0:
                     raise ValueError(
@@ -581,9 +589,8 @@ class ServicioFinanzas:
             saldos[cid] = convertir_a_decimal(fila_cta["saldo_inicial"])
             monedas_cuenta[cid] = str(fila_cta["codigo_moneda"]).strip().upper()
 
-        ids = list(saldos.keys())
-        marcadores = ", ".join("?" for _ in ids)
-        sql = f"""
+        ids_json = json.dumps(list(saldos.keys()))
+        sql = """
             SELECT m.tipo,
                    m.monto,
                    m.codigo_moneda,
@@ -596,10 +603,13 @@ class ServicioFinanzas:
             LEFT JOIN cuentas co ON co.id = m.id_cuenta_origen
             LEFT JOIN cuentas cd ON cd.id = m.id_cuenta_destino
             WHERE m.estado_pago = 'pagado'
-              AND (m.id_cuenta_origen IN ({marcadores}) OR m.id_cuenta_destino IN ({marcadores}));
+              AND (
+                  m.id_cuenta_origen IN (SELECT value FROM json_each(?))
+                  OR m.id_cuenta_destino IN (SELECT value FROM json_each(?))
+              );
         """
         with self.gestor_bd.conectar() as conexion:
-            movimientos = conexion.execute(sql, ids + ids).fetchall()
+            movimientos = conexion.execute(sql, (ids_json, ids_json)).fetchall()
         for mov in movimientos:
             self._acumular_movimiento_en_saldos(saldos, monedas_cuenta, mov)
         return {cid: _cuantizar_moneda(val) for cid, val in saldos.items()}
@@ -709,6 +719,17 @@ class ServicioFinanzas:
             )
         return salida
 
+    def _ejecutar_listado_catalogo(
+        self,
+        consulta_sql: str,
+        filtro_primario: str | None,
+        ambito: str | None,
+    ) -> list[sqlite3.Row]:
+        primario = filtro_primario.strip().lower() if filtro_primario else None
+        amb = ambito.strip().lower() if ambito else None
+        with self.gestor_bd.conectar() as conexion:
+            return conexion.execute(consulta_sql, (primario, primario, amb, amb)).fetchall()
+
     # ------------------------------------------------------------------
     # Categorías
     # ------------------------------------------------------------------
@@ -717,20 +738,13 @@ class ServicioFinanzas:
         flujo: str | None = None,
         ambito: str | None = None,
     ) -> list[sqlite3.Row]:
-        sql = "SELECT * FROM categorias"
-        condiciones: list[str] = []
-        parametros: list[object] = []
-        if flujo:
-            condiciones.append("flujo = ?")
-            parametros.append(flujo.strip().lower())
-        if ambito:
-            condiciones.append("ambito = ?")
-            parametros.append(ambito.strip().lower())
-        if condiciones:
-            sql += " WHERE " + " AND ".join(condiciones)
-        sql += " ORDER BY flujo ASC, nombre ASC;"
-        with self.gestor_bd.conectar() as conexion:
-            return conexion.execute(sql, parametros).fetchall()
+        sql = """
+            SELECT * FROM categorias
+            WHERE (? IS NULL OR flujo = ?)
+              AND (? IS NULL OR ambito = ?)
+            ORDER BY flujo ASC, nombre ASC;
+        """
+        return self._ejecutar_listado_catalogo(sql, flujo, ambito)
 
     def agregar_categoria(
         self,
@@ -896,20 +910,13 @@ class ServicioFinanzas:
         tipo_relacion: str | None = None,
         ambito: str | None = None,
     ) -> list[sqlite3.Row]:
-        sql = "SELECT * FROM contactos"
-        condiciones: list[str] = []
-        parametros: list[object] = []
-        if tipo_relacion:
-            condiciones.append("tipo_relacion = ?")
-            parametros.append(tipo_relacion.strip().lower())
-        if ambito:
-            condiciones.append("ambito = ?")
-            parametros.append(ambito.strip().lower())
-        if condiciones:
-            sql += " WHERE " + " AND ".join(condiciones)
-        sql += " ORDER BY nombre ASC;"
-        with self.gestor_bd.conectar() as conexion:
-            return conexion.execute(sql, parametros).fetchall()
+        sql = """
+            SELECT * FROM contactos
+            WHERE (? IS NULL OR tipo_relacion = ?)
+              AND (? IS NULL OR ambito = ?)
+            ORDER BY nombre ASC;
+        """
+        return self._ejecutar_listado_catalogo(sql, tipo_relacion, ambito)
 
     def agregar_contacto(
         self,
@@ -2334,20 +2341,17 @@ class ServicioFinanzas:
         ambito: str | None = None,
     ) -> dict[str, object]:
         prefijo_mes = f"{anio:04d}-{mes:02d}"
-        condicion_ambito = ""
-        parametros: list[object] = [prefijo_mes]
-        if ambito:
-            condicion_ambito = " AND ambito = ?"
-            parametros.append(ambito.strip().lower())
+        ambito_param = ambito.strip().lower() if ambito else None
 
         with self.gestor_bd.conectar() as conexion:
             filas = conexion.execute(
-                f"""
+                """
                 SELECT tipo, estado_pago, codigo_moneda, monto, monto_abonado, tasa_cambio
                 FROM movimientos
-                WHERE substr(fecha, 1, 7) = ?{condicion_ambito};
+                WHERE substr(fecha, 1, 7) = ?
+                  AND (? IS NULL OR ambito = ?);
                 """,
-                parametros,
+                (prefijo_mes, ambito_param, ambito_param),
             ).fetchall()
 
         principal = self.obtener_moneda_principal()
@@ -3031,15 +3035,15 @@ class ServicioFinanzas:
             if (conciliado and fecha_conciliacion.strip())
             else (date.today().isoformat() if conciliado else "")
         )
-        marcadores = ", ".join("?" for _ in ids_limpios)
+        ids_json = json.dumps(ids_limpios)
         with self.gestor_bd.conectar() as conexion:
             cursor = conexion.execute(
-                f"""
+                """
                 UPDATE movimientos
                 SET conciliado = ?, fecha_conciliacion = ?
-                WHERE id IN ({marcadores});
+                WHERE id IN (SELECT value FROM json_each(?));
                 """,
-                [valor_flag, fecha_final, *ids_limpios],
+                (valor_flag, fecha_final, ids_json),
             )
             return int(cursor.rowcount or 0)
 

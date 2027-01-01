@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from PySide6.QtGui import QPixmap
 
+ENCABEZADO_BOVEDA_V2 = b"FDCSKEMA2"
 LONGITUD_SAL = 16
 LONGITUD_NONCE = 12
 LONGITUD_ETIQUETA_GCM = 16
@@ -46,18 +47,36 @@ class PaqueteCifrado:
     sal: bytes
     nonce: bytes
     cifrado: bytes
+    encabezado: bytes = b""
+
+    def datos_asociados(self) -> bytes | None:
+        if self.encabezado == ENCABEZADO_BOVEDA_V2:
+            return self.encabezado + self.sal + self.nonce
+        return None
 
     def serializar(self) -> bytes:
-        return self.sal + self.nonce + self.cifrado
+        return self.encabezado + self.sal + self.nonce + self.cifrado
 
     @classmethod
     def desde_bytes(cls, datos: bytes) -> "PaqueteCifrado":
         if len(datos) < LONGITUD_MINIMA_PAQUETE:
             raise ValueError("Paquete cifrado inválido o incompleto")
+        if datos.startswith(ENCABEZADO_BOVEDA_V2):
+            largo_enc = len(ENCABEZADO_BOVEDA_V2)
+            if len(datos) < largo_enc + LONGITUD_MINIMA_PAQUETE:
+                raise ValueError("Paquete cifrado v2 inválido o incompleto")
+            cuerpo = datos[largo_enc:]
+            return cls(
+                sal=cuerpo[:LONGITUD_SAL],
+                nonce=cuerpo[LONGITUD_SAL : LONGITUD_SAL + LONGITUD_NONCE],
+                cifrado=cuerpo[LONGITUD_SAL + LONGITUD_NONCE :],
+                encabezado=ENCABEZADO_BOVEDA_V2,
+            )
         return cls(
             sal=datos[:LONGITUD_SAL],
             nonce=datos[LONGITUD_SAL : LONGITUD_SAL + LONGITUD_NONCE],
             cifrado=datos[LONGITUD_SAL + LONGITUD_NONCE :],
+            encabezado=b"",
         )
 
 
@@ -82,14 +101,21 @@ def cifrar_con_clave(clave: bytes, sal: bytes, plano: bytes) -> bytes:
     if len(sal) != LONGITUD_SAL:
         raise ValueError("La sal debe medir exactamente 16 bytes")
     nonce = os.urandom(LONGITUD_NONCE)
-    cifrado = AESGCM(clave).encrypt(nonce, plano, None)
-    return PaqueteCifrado(sal=sal, nonce=nonce, cifrado=cifrado).serializar()
+    datos_asociados = ENCABEZADO_BOVEDA_V2 + sal + nonce
+    cifrado = AESGCM(clave).encrypt(nonce, plano, datos_asociados)
+    return PaqueteCifrado(
+        sal=sal,
+        nonce=nonce,
+        cifrado=cifrado,
+        encabezado=ENCABEZADO_BOVEDA_V2,
+    ).serializar()
 
 
 def descifrar_paquete_con_clave(contrasena: str, paquete: bytes) -> tuple[bytes, bytes, bytes]:
     datos = PaqueteCifrado.desde_bytes(paquete)
     clave = derivar_clave_argon2id(contrasena, datos.sal)
-    plano = AESGCM(clave).decrypt(datos.nonce, datos.cifrado, None)
+    datos_asociados = datos.datos_asociados()
+    plano = AESGCM(clave).decrypt(datos.nonce, datos.cifrado, datos_asociados)
     return plano, clave, datos.sal
 
 
@@ -112,7 +138,7 @@ def generar_codigo_totp(secreto_base32: str, instante: int | None = None, period
     limpio = secreto_base32.strip().replace(" ", "").upper()
     if not limpio:
         raise ValueError("El secreto TOTP está vacío")
-    instante_real = int(time.time() if instante is None else instante)
+    instante_real = (time.time_ns() // 1_000_000_000) if instante is None else int(instante)
     contador = instante_real // periodo
     relleno = "=" * ((8 - (len(limpio) % 8)) % 8)
     clave = base64.b32decode(limpio + relleno)
@@ -133,7 +159,7 @@ def verificar_codigo_totp(
     limpio = codigo_usuario.strip().replace(" ", "")
     if len(limpio) != 6 or not limpio.isdigit():
         return False
-    instante_base = int(time.time() if instante is None else instante)
+    instante_base = (time.time_ns() // 1_000_000_000) if instante is None else int(instante)
     coincide = False
     for paso in range(-max(0, ventana), max(0, ventana) + 1):
         esperado = generar_codigo_totp(
@@ -165,6 +191,7 @@ def generar_qr_totp_en_memoria(uri: str) -> QPixmap:
 
 
 __all__ = [
+    "ENCABEZADO_BOVEDA_V2",
     "InvalidTag",
     "LONGITUD_MINIMA_PAQUETE",
     "LONGITUD_NONCE",

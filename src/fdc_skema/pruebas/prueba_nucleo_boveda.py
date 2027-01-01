@@ -18,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QGuiApplication, QImage
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import (
@@ -52,9 +53,11 @@ from fdc_skema.nucleo.rutas_sistema import (
     obtener_ruta_socket_ipc,
 )
 from fdc_skema.nucleo.seguridad_boveda import (
+    ENCABEZADO_BOVEDA_V2,
     InvalidTag,
     PaqueteCifrado,
     construir_uri_totp,
+    derivar_clave_argon2id,
     descifrar_bytes,
     endurecer_proceso_linux,
     generar_codigo_totp,
@@ -275,8 +278,49 @@ def _bloque_boveda_anti_wal(base_tmp: Path) -> tuple[GestorBaseDatos, str]:
     _asegurar(stat.S_IMODE(ruta_boveda.stat().st_mode) == 0o600, "Bóveda sin permisos 0600.")
     _asegurar(not ruta_bd.exists() and not ruta_wal.exists() and not ruta_shm.exists(), "Quedaron archivos planos.")
 
-    bytes_descifrados = descifrar_bytes(contrasena_1, ruta_boveda.read_bytes())
+    bytes_boveda_v2 = ruta_boveda.read_bytes()
+    _asegurar(
+        bytes_boveda_v2.startswith(ENCABEZADO_BOVEDA_V2),
+        "La bóveda nueva/migrada no usa ENCABEZADO_BOVEDA_V2.",
+    )
+    bytes_descifrados = descifrar_bytes(contrasena_1, bytes_boveda_v2)
     _asegurar(bytes_descifrados[18] == 1 and bytes_descifrados[19] == 1, "Encabezado SQLite descifrado en WAL.")
+
+    # Verificar que alterar un byte del encabezado o de la sal (AAD) dispara InvalidTag
+    paquete_sal_alterada = bytearray(bytes_boveda_v2)
+    paquete_sal_alterada[len(ENCABEZADO_BOVEDA_V2)] ^= 0x01
+    try:
+        descifrar_bytes(contrasena_1, bytes(paquete_sal_alterada))
+        raise AssertionError("Alterar la sal (AAD) no disparó InvalidTag.")
+    except InvalidTag:
+        pass
+    paquete_enc_alterado = bytearray(bytes_boveda_v2)
+    paquete_enc_alterado[0] ^= 0x01
+    try:
+        descifrar_bytes(contrasena_1, bytes(paquete_enc_alterado))
+        raise AssertionError("Alterar el encabezado v2 no disparó InvalidTag.")
+    except InvalidTag:
+        pass
+
+    # Verificar apertura retrocompatible de bóveda v1 (sin encabezado, AAD=None) y actualización automática a v2
+    sal_v1 = os.urandom(16)
+    nonce_v1 = os.urandom(12)
+    clave_v1 = derivar_clave_argon2id(contrasena_1, sal_v1)
+    paquete_v1 = sal_v1 + nonce_v1 + AESGCM(clave_v1).encrypt(nonce_v1, bytes_descifrados, None)
+    ruta_v1 = base_tmp / "legada_v1.sqlite3"
+    gestor_v1 = GestorBaseDatos(ruta_v1)
+    gestor_v1.ruta_boveda.write_bytes(paquete_v1)
+    os.chmod(gestor_v1.ruta_boveda, 0o600)
+    gestor_v1.desbloquear_boveda(contrasena_1)
+    with gestor_v1.conectar() as conexion_v1:
+        nota_v1 = conexion_v1.execute("SELECT nota FROM prueba_wal LIMIT 1;").fetchone()
+    _asegurar(nota_v1 is not None and nota_v1["nota"] == "ok", "Falló lectura retrocompatible de bóveda v1.")
+    gestor_v1.guardar_configuracion_segura("migrado_desde_v1", "1")
+    _asegurar(
+        gestor_v1.ruta_boveda.read_bytes().startswith(ENCABEZADO_BOVEDA_V2),
+        "La bóveda v1 no se actualizó automáticamente a ENCABEZADO_BOVEDA_V2 tras escribir.",
+    )
+    gestor_v1.bloquear_boveda()
 
     gestor_bd.desbloquear_boveda(contrasena_1)
     id_conn = id(gestor_bd._conexion_memoria)

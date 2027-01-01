@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.dialogo_movimiento_cuenta import DialogoMovimientoCuenta
 from fdc_skema.interfaz.componentes.identidad_perfil import (
     generar_pixmap_identidad,
     importar_imagen_perfil,
@@ -455,11 +456,21 @@ class DialogoConfiguracion(QDialog):
         lay_cuentas.addWidget(lbl_cta_modo)
 
         fila_cta_btn = QHBoxLayout()
+        btn_cta_ingreso = QPushButton("+ Ingreso / Cobro")
+        btn_cta_ingreso.setToolTip(
+            "Sumar saldo a la cuenta seleccionada registrando un ingreso o cobro"
+        )
+        btn_cta_egreso = QPushButton("− Egreso / Salida")
+        btn_cta_egreso.setToolTip(
+            "Restar saldo de la cuenta seleccionada registrando un egreso o pago"
+        )
         btn_cta_eliminar = QPushButton("Eliminar")
         btn_cta_editar = QPushButton("Editar")
         btn_cta_cancelar = QPushButton("Cancelar")
         btn_cta_guardar = QPushButton("Guardar cambios")
         btn_cta_agregar = QPushButton("Agregar")
+        fila_cta_btn.addWidget(btn_cta_ingreso)
+        fila_cta_btn.addWidget(btn_cta_egreso)
         fila_cta_btn.addWidget(btn_cta_eliminar)
         fila_cta_btn.addStretch(1)
         fila_cta_btn.addWidget(btn_cta_editar)
@@ -468,7 +479,9 @@ class DialogoConfiguracion(QDialog):
         fila_cta_btn.addWidget(btn_cta_agregar)
         lay_cuentas.addLayout(fila_cta_btn)
 
-        tabla_cuentas = _crear_tabla_compacta(["ID", "Cuenta", "Tipo", "Moneda", "Saldo inicial"])
+        tabla_cuentas = _crear_tabla_compacta(
+            ["ID", "Cuenta", "Tipo", "Moneda", "Saldo inicial", "Saldo actual"]
+        )
         tabla_cuentas.setColumnHidden(0, True)
         lay_cuentas.addWidget(tabla_cuentas, 1)
 
@@ -545,6 +558,12 @@ class DialogoConfiguracion(QDialog):
         if not self.gestor_ajustes.obtener_tamanos_divisor(nombre_divisor):
             divisor.setSizes([430, 500])
 
+        btn_cta_ingreso.clicked.connect(
+            lambda: self._registrar_movimiento_cuenta_config(ambito, "ingreso")
+        )
+        btn_cta_egreso.clicked.connect(
+            lambda: self._registrar_movimiento_cuenta_config(ambito, "gasto")
+        )
         btn_cta_agregar.clicked.connect(lambda: self._agregar_cuenta_rapida(ambito))
         btn_cta_editar.clicked.connect(lambda: self._iniciar_edicion_cuenta_rapida(ambito))
         btn_cta_cancelar.clicked.connect(lambda: self._cancelar_edicion_cuenta_rapida(ambito))
@@ -579,6 +598,8 @@ class DialogoConfiguracion(QDialog):
                 "cmb_cta_moneda": cmb_cta_moneda,
                 "ed_cta_saldo": ed_cta_saldo,
                 "lbl_cta_modo": lbl_cta_modo,
+                "btn_cta_ingreso": btn_cta_ingreso,
+                "btn_cta_egreso": btn_cta_egreso,
                 "btn_cta_editar": btn_cta_editar,
                 "btn_cta_cancelar": btn_cta_cancelar,
                 "btn_cta_guardar": btn_cta_guardar,
@@ -1566,7 +1587,7 @@ class DialogoConfiguracion(QDialog):
             return
         dec = self.gestor_ajustes.decimales_monto
         servicio = ServicioFinanzas(self.gestor_bd)
-        for fila in servicio.listar_cuentas(solo_activas=False, ambito=ambito):
+        for fila in servicio.obtener_saldos_cuentas(ambito):
             i = tabla_cuentas.rowCount()
             tabla_cuentas.insertRow(i)
             item_id = QTableWidgetItem(str(fila["id"]))
@@ -1577,6 +1598,9 @@ class DialogoConfiguracion(QDialog):
             tabla_cuentas.setItem(i, 3, QTableWidgetItem(str(fila["codigo_moneda"])))
             tabla_cuentas.setItem(
                 i, 4, QTableWidgetItem(formatear_monto_contable(fila["saldo_inicial"], dec))
+            )
+            tabla_cuentas.setItem(
+                i, 5, QTableWidgetItem(formatear_monto_contable(fila["saldo_actual"], dec))
             )
         for fila in servicio.listar_categorias(ambito=ambito):
             i = tabla_cats.rowCount()
@@ -2047,6 +2071,34 @@ class DialogoConfiguracion(QDialog):
             self.datos_modificados.emit()
         except ValueError as error:
             QMessageBox.warning(self, "FDC-SKEMA", str(error))
+
+    def _registrar_movimiento_cuenta_config(self, ambito: str, tipo: str) -> None:
+        if not self._bd_disponible() or self.gestor_bd is None:
+            return
+        servicio = ServicioFinanzas(self.gestor_bd)
+        c = self._ctrl_personal if ambito == "personal" else self._ctrl_negocio
+        tabla: QTableWidget = c["tabla_cuentas"]
+        fila = tabla.currentRow()
+        id_cuenta: int | None = None
+        if fila >= 0 and tabla.item(fila, 0) is not None:
+            id_cuenta = int(tabla.item(fila, 0).text())
+        else:
+            activas = servicio.listar_cuentas(solo_activas=True, ambito=ambito)
+            if activas:
+                id_cuenta = int(activas[0]["id"])
+        if id_cuenta is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Primero crea una cuenta.")
+            return
+        dialogo = DialogoMovimientoCuenta(
+            servicio,
+            ambito=ambito,
+            id_cuenta_inicial=id_cuenta,
+            tipo_inicial=tipo,
+            parent=self,
+        )
+        if dialogo.exec() == QDialog.DialogCode.Accepted:
+            self._refrescar_tablas_ambito(ambito)
+            self.datos_modificados.emit()
 
     def _eliminar_cuenta_rapida(self, ambito: str) -> None:
         if not self._bd_disponible() or self.gestor_bd is None:

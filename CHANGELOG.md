@@ -1,5 +1,29 @@
 # Registro de cambios — FDC-SKEMA
 
+## [0.2.2] — 2026-12-31
+
+Formularios diferenciados por flujo contable (**`+ Ingreso / Cobro`**, **`− Egreso / Salida`** y **`⇄ Transferencia`**), botones directos para sumar ingresos o registrar egresos desde cualquier vista de cuentas sin editar la cuenta completa, y **endurecimiento criptográfico y limpieza integral auditada con `masterpython`**.
+
+### Novedades y mejoras
+- **Formularios diferenciados por flujo en `Movimientos` (`VistaMovimientos`):**
+  - Estilos semánticos propios para **`+ Ingreso / Cobro`** (esmeralda `#10B981`), **`− Egreso / Salida`** (coral `#EF4444`) y **`⇄ Transferencia`** (azul `#0284C7`), con tarjetas `QGroupBox` organizadas por flujo, categorías filtradas automáticamente, cuentas de origen filtradas por ámbito y vista previa en vivo del impacto en saldo con `Decimal`.
+- **Registro directo de ingresos y egresos desde las 3 vistas de cuentas (`DialogoMovimientoCuenta`):**
+  - Botones **`+ Ingreso / Cobro`** y **`− Egreso / Salida`** integrados en **`Cuentas y Presupuestos`**, **`Estados de Cuenta`** y **`Configuración → Personal / Negocio`** (añadiendo además la columna **`Saldo actual`** junto a `Saldo inicial`).
+  - Creación rápida de categoría (`+`) y vista previa en vivo `Saldo actual → Nuevo saldo` en `Decimal` exacto.
+- **Endurecimiento criptográfico y calidad de código (Auditoría `masterpython`):**
+  - **Bóveda AEAD `FDCSKEMA2` con `AAD` (`seguridad_boveda.py`):** autentica `encabezado + sal + nonce` con `AESGCM`; mantiene apertura retrocompatible transparente de bóvedas `v1` (`AAD=None`) y las actualiza automáticamente a `FDCSKEMA2` en la siguiente escritura. Tiempos TOTP basados en enteros puros (`time.time_ns() // 1_000_000_000`).
+  - **SQL 100 % estático parametrizado (`0` `f-string` SQL):** sentencias literales constantes en `base_datos.py` y `servicio_agenda.py`, e interpolación dinámica sustituida por `json_each(?)` y consultas parametrizadas en `servicio_finanzas.py`.
+  - **Léxico 100 % en español y arquitectura limpia:** renombrado `_validar_bytes_sqlite_delete` → `_validar_bytes_sqlite_sin_wal`, eliminados los `2` clústeres de duplicación AST mediante `VistaPanelFinancieroBase` y `_ejecutar_listado_catalogo`, y reducida por debajo de `15` la complejidad ciclomática de los módulos de cuentas y movimientos (`0` código muerto, `0` fugas de recursos, `0` desajustes en grafo `E1..E5`).
+
+### Paquetes incluidos en este lanzamiento (`dist/`)
+- `fdc-skema_0.2.2_amd64.deb` — instalador nativo Debian / Ubuntu / Kubuntu / Linux Mint / KDE neon.
+- `FDC-SKEMA-0.2.2-x86_64.AppImage` — ejecutable universal Tipo 2 sin `libfuse2`.
+- `fdc-skema-0.2.2-linux-x86_64.tar.gz` — archivo portable para cualquier distribución Linux `x86_64`.
+- `fdc_skema-0.2.2-py3-none-any.whl` y `fdc_skema-0.2.2.tar.gz` — distribución Python estándar.
+- `SHA256SUMS.txt` — sumas de verificación criptográfica.
+
+---
+
 ## [0.2.1] — 2026-12-29
 
 Corrección inmediata de los **atajos globales en KDE Plasma 6 / Wayland (`KGlobalAccel`)** para que **`Ctrl+Alt+S`** (traer la aplicación encima de cualquier ventana abierta) y el resto de atajos globales respondan siempre desde cualquier navegador o aplicación en primer plano.

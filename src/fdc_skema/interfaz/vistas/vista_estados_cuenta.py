@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.dialogo_movimiento_cuenta import DialogoMovimientoCuenta
 from fdc_skema.interfaz.componentes.impresion_documentos import (
     imprimir_documento_directo,
     mostrar_vista_previa_impresion,
@@ -221,9 +223,29 @@ class VistaEstadosCuenta(QWidget):
         inferior = QWidget()
         lay_inf = QVBoxLayout(inferior)
         lay_inf.setContentsMargins(0, 0, 0, 0)
-        lay_inf.addWidget(
-            QLabel("Movimientos de la cuenta (doble clic para marcar / desmarcar como conciliado ✓)")
+        cab_movs = QHBoxLayout()
+        cab_movs.setSpacing(6)
+        cab_movs.addWidget(
+            QLabel("Movimientos de la cuenta (doble clic para marcar / desmarcar como conciliado ✓)"),
+            1,
         )
+        self.boton_registrar_ingreso_cuenta = QPushButton("+ Ingreso / Cobro")
+        self.boton_registrar_ingreso_cuenta.setToolTip(
+            "Sumar saldo a esta cuenta registrando un ingreso o cobro"
+        )
+        self.boton_registrar_ingreso_cuenta.clicked.connect(
+            lambda: self._registrar_movimiento_en_cuenta("ingreso")
+        )
+        self.boton_registrar_egreso_cuenta = QPushButton("− Egreso / Salida")
+        self.boton_registrar_egreso_cuenta.setToolTip(
+            "Restar saldo de esta cuenta registrando un egreso o salida"
+        )
+        self.boton_registrar_egreso_cuenta.clicked.connect(
+            lambda: self._registrar_movimiento_en_cuenta("gasto")
+        )
+        cab_movs.addWidget(self.boton_registrar_ingreso_cuenta)
+        cab_movs.addWidget(self.boton_registrar_egreso_cuenta)
+        lay_inf.addLayout(cab_movs)
         self.tabla_estado = crear_tabla_sola_seleccion(
             [
                 "ID",
@@ -386,6 +408,22 @@ class VistaEstadosCuenta(QWidget):
         self.etiqueta_estado_conciliacion.setText(
             f"{texto_dif} · {conc} conciliados · {sin_conc} por conciliar"
         )
+
+    def _registrar_movimiento_en_cuenta(self, tipo: str) -> None:
+        id_cuenta = self._id_cuenta_actual()
+        if id_cuenta is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Selecciona una cuenta primero.")
+            return
+        dialogo = DialogoMovimientoCuenta(
+            self.servicio_finanzas,
+            ambito=self._ambito or "personal",
+            id_cuenta_inicial=id_cuenta,
+            tipo_inicial=tipo,
+            parent=self.window(),
+        )
+        if dialogo.exec() == QDialog.DialogCode.Accepted:
+            self._consultar_estado()
+            self.cambio_registrado.emit()
 
     def _alternar_conciliacion_seleccionado(self) -> None:
         fila = self.tabla_estado.currentRow()

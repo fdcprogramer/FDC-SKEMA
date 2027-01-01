@@ -647,18 +647,24 @@ class ServicioAgenda:
     ) -> None:
         fecha_txt = fecha_obj.isoformat()
         ultimo_dia_mes = calendar.monthrange(fecha_obj.year, fecha_obj.month)[1]
-        condicion_corte = "dia_corte >= ?" if fecha_obj.day == ultimo_dia_mes else "dia_corte = ?"
-        sql_deudas = f"""
+        es_ultimo_dia = 1 if fecha_obj.day == ultimo_dia_mes else 0
+        ambito_param = ambito_limpio if ambito_limpio else None
+        sql_deudas = """
             SELECT id, nombre, ambito, saldo_pendiente, pago_minimo_mensual, codigo_moneda
             FROM deudas
             WHERE dia_corte IS NOT NULL
-              AND {condicion_corte}
+              AND ((? = 1 AND dia_corte >= ?) OR (? = 0 AND dia_corte = ?))
+              AND (? IS NULL OR ambito = ?)
+            ORDER BY id ASC;
         """
-        params: list[object] = [fecha_obj.day]
-        if ambito_limpio:
-            sql_deudas += " AND ambito = ?"
-            params.append(ambito_limpio)
-        sql_deudas += " ORDER BY id ASC;"
+        params = (
+            es_ultimo_dia,
+            fecha_obj.day,
+            es_ultimo_dia,
+            fecha_obj.day,
+            ambito_param,
+            ambito_param,
+        )
         for fila in conexion.execute(sql_deudas, params).fetchall():
             if convertir_a_decimal(fila["saldo_pendiente"]) <= Decimal("0.00"):
                 continue

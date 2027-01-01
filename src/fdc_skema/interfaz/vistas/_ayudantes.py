@@ -11,12 +11,13 @@ import calendar
 from datetime import date, datetime
 from decimal import Decimal
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
     QSplitter,
     QTableWidget,
+    QWidget,
 )
 
 from fdc_skema.nucleo.base_datos import formatear_monto_contable
@@ -299,3 +300,19 @@ def crear_divisor_vista(
     else:
         divisor.setSizes(tamanos_iniciales)
     return divisor
+
+
+class VistaPanelFinancieroBase(QWidget):
+    """Base común para vistas financieras con señal de cambio y ámbito activo."""
+
+    cambio_registrado = Signal()
+
+    def __init__(self, servicio_finanzas, gestor_ajustes=None) -> None:
+        super().__init__()
+        self.servicio_finanzas = servicio_finanzas
+        self.gestor_ajustes = gestor_ajustes
+        self._ambito: str | None = None
+        self._construir_interfaz()
+
+    def _construir_interfaz(self) -> None:
+        return None

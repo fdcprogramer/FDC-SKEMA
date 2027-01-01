@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from fdc_skema.interfaz.componentes.campo_monto import CampoMontoContable
+from fdc_skema.interfaz.componentes.dialogo_movimiento_cuenta import DialogoMovimientoCuenta
 from fdc_skema.interfaz.componentes.panel_tasas_conversor import DialogoTasasConversorMundial
 from fdc_skema.interfaz.componentes.selector_recurrencia import SelectorRecurrenciaCategoria
 from fdc_skema.interfaz.vistas._ayudantes import (
@@ -35,6 +37,7 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     formatear_dinero,
     formatear_dinero_mapa,
     obtener_decimales_monto_ui,
+    VistaPanelFinancieroBase,
 )
 from fdc_skema.nucleo.ajustes_sistema import GestorAjustes
 from fdc_skema.nucleo.base_datos import formatear_monto_contable
@@ -46,17 +49,8 @@ from fdc_skema.nucleo.catalogo_monedas import (
 )
 
 
-class VistaCuentasCategorias(QWidget):
+class VistaCuentasCategorias(VistaPanelFinancieroBase):
     """CRUD completo de monedas libres, cuentas (con saldo editable), impuestos y categorías."""
-
-    cambio_registrado = Signal()
-
-    def __init__(self, servicio_finanzas, gestor_ajustes=None) -> None:
-        super().__init__()
-        self.servicio_finanzas = servicio_finanzas
-        self.gestor_ajustes = gestor_ajustes
-        self._ambito: str | None = None
-        self._construir_interfaz()
 
     def _construir_interfaz(self) -> None:
         diseno = QVBoxLayout(self)
@@ -240,18 +234,34 @@ class VistaCuentasCategorias(QWidget):
         lay_sup.addWidget(self.etiqueta_modo_cuenta)
 
         fila = QHBoxLayout()
+        self.boton_cuenta_ingreso = QPushButton("+ Ingreso / Cobro")
+        self.boton_cuenta_ingreso.setToolTip(
+            "Sumar saldo a la cuenta seleccionada registrando un ingreso o cobro"
+        )
+        self.boton_cuenta_egreso = QPushButton("− Egreso / Salida")
+        self.boton_cuenta_egreso.setToolTip(
+            "Restar saldo de la cuenta seleccionada registrando un egreso o pago"
+        )
         self.boton_cuenta_agregar = QPushButton("Crear cuenta")
         self.boton_cuenta_editar = QPushButton("Editar seleccionada")
         self.boton_cuenta_cancelar = QPushButton("Cancelar edición")
         self.boton_cuenta_guardar = QPushButton("Guardar cambios")
         self.boton_cuenta_activar = QPushButton("Activar / desactivar")
         self.boton_cuenta_eliminar = QPushButton("Eliminar cuenta")
+        self.boton_cuenta_ingreso.clicked.connect(
+            lambda: self._abrir_movimiento_rapido_cuenta("ingreso")
+        )
+        self.boton_cuenta_egreso.clicked.connect(
+            lambda: self._abrir_movimiento_rapido_cuenta("gasto")
+        )
         self.boton_cuenta_agregar.clicked.connect(self._crear_cuenta)
         self.boton_cuenta_editar.clicked.connect(self._iniciar_edicion_cuenta)
         self.boton_cuenta_cancelar.clicked.connect(self._cancelar_edicion_cuenta)
         self.boton_cuenta_guardar.clicked.connect(self._guardar_cuenta)
         self.boton_cuenta_activar.clicked.connect(self._alternar_cuenta)
         self.boton_cuenta_eliminar.clicked.connect(self._eliminar_cuenta)
+        fila.addWidget(self.boton_cuenta_ingreso)
+        fila.addWidget(self.boton_cuenta_egreso)
         fila.addWidget(self.boton_cuenta_eliminar)
         fila.addWidget(self.boton_cuenta_activar)
         fila.addStretch(1)
@@ -273,6 +283,29 @@ class VistaCuentasCategorias(QWidget):
         divisor.addWidget(superior)
         divisor.addWidget(self.tabla_cuentas)
         return divisor
+
+    def _abrir_movimiento_rapido_cuenta(self, tipo: str) -> None:
+        fila = self.tabla_cuentas.currentRow()
+        id_cuenta: int | None = None
+        if fila >= 0 and self.tabla_cuentas.item(fila, 0) is not None:
+            id_cuenta = int(self.tabla_cuentas.item(fila, 0).text())
+        else:
+            activas = self.servicio_finanzas.listar_cuentas(solo_activas=True, ambito=self._ambito)
+            if activas:
+                id_cuenta = int(activas[0]["id"])
+        if id_cuenta is None:
+            QMessageBox.information(self, "FDC-SKEMA", "Primero crea una cuenta.")
+            return
+        dialogo = DialogoMovimientoCuenta(
+            self.servicio_finanzas,
+            ambito=self._ambito or "personal",
+            id_cuenta_inicial=id_cuenta,
+            tipo_inicial=tipo,
+            parent=self.window(),
+        )
+        if dialogo.exec() == QDialog.DialogCode.Accepted:
+            self.refrescar_datos(self._ambito)
+            self.cambio_registrado.emit()
 
     def _crear_cuenta(self) -> None:
         codigo_moneda = str(self.cuenta_moneda.currentData() or self.cuenta_moneda.currentText()).strip().upper() or None
@@ -634,17 +667,12 @@ class VistaCuentasCategorias(QWidget):
             f"✎ Editando categoría: {self.tabla_categorias.item(fila, 1).text()}"
         )
 
-    def refrescar_datos(self, ambito: str | None) -> None:
-        self._ambito = ambito
-        if ambito in ("personal", "negocio"):
-            idx = self.cuenta_ambito.findData(ambito)
-            if idx >= 0:
-                self.cuenta_ambito.setCurrentIndex(idx)
-                self.categoria_ambito.setCurrentIndex(idx)
-
+    def _actualizar_resumen_impuestos(
+        self,
+        ambito: str | None,
+        simbolo_princ: str,
+    ) -> None:
         hoy = date.today()
-        principal = self.servicio_finanzas.obtener_moneda_principal()
-        simbolo_princ = str(principal["simbolo"])
         impuestos = self.servicio_finanzas.calcular_balance_impuestos(hoy.year, hoy.month, ambito)
         self.etiqueta_impuestos.setText(
             f"Balance de impuestos del mes ({hoy.month:02d}/{hoy.year}): "
@@ -653,18 +681,15 @@ class VistaCuentasCategorias(QWidget):
             f"saldo {formatear_dinero(impuestos['saldo_impuesto'], simbolo_princ)}"
         )
 
-        dec = obtener_decimales_monto_ui()
-        self.cuenta_saldo_inicial.actualizar_decimales(dec)
-        self.categoria_presupuesto.actualizar_decimales(dec)
-
-        mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
+    def _poblar_monedas_y_selectores(self) -> None:
         self.cuenta_moneda.clear()
         self.categoria_moneda.clear()
         self.tabla_monedas.setRowCount(0)
         for moneda in self.servicio_finanzas.listar_monedas():
             codigo = str(moneda["codigo"])
-            self.cuenta_moneda.addItem(f"{codigo} ({moneda['simbolo']})", codigo)
-            self.categoria_moneda.addItem(f"{codigo} ({moneda['simbolo']})", codigo)
+            etiqueta = f"{codigo} ({moneda['simbolo']})"
+            self.cuenta_moneda.addItem(etiqueta, codigo)
+            self.categoria_moneda.addItem(etiqueta, codigo)
             indice = self.tabla_monedas.rowCount()
             self.tabla_monedas.insertRow(indice)
             valores = (
@@ -677,6 +702,12 @@ class VistaCuentasCategorias(QWidget):
             for columna, texto in enumerate(valores):
                 self.tabla_monedas.setItem(indice, columna, QTableWidgetItem(texto))
 
+    def _poblar_tabla_cuentas(
+        self,
+        ambito: str | None,
+        dec: int,
+        mapa_monedas: dict[str, dict[str, object]],
+    ) -> None:
         self.tabla_cuentas.setRowCount(0)
         for fila in self.servicio_finanzas.obtener_saldos_cuentas(ambito):
             indice = self.tabla_cuentas.rowCount()
@@ -696,7 +727,12 @@ class VistaCuentasCategorias(QWidget):
             for columna, texto in enumerate(valores):
                 self.tabla_cuentas.setItem(indice, columna, QTableWidgetItem(texto))
 
-        codigo_princ = str(principal["codigo"]).upper()
+    def _poblar_tabla_categorias(
+        self,
+        ambito: str | None,
+        dec: int,
+        codigo_princ: str,
+    ) -> None:
         self.tabla_categorias.setRowCount(0)
         for categoria in self.servicio_finanzas.listar_categorias(ambito=ambito):
             indice = self.tabla_categorias.rowCount()
@@ -726,6 +762,26 @@ class VistaCuentasCategorias(QWidget):
                         (flujo_raw, ambito_raw, grupo_raw, moneda_raw, frec_raw, dia_raw, mes_raw),
                     )
                 self.tabla_categorias.setItem(indice, columna, item)
+
+    def refrescar_datos(self, ambito: str | None) -> None:
+        self._ambito = ambito
+        if ambito in ("personal", "negocio"):
+            idx = self.cuenta_ambito.findData(ambito)
+            if idx >= 0:
+                self.cuenta_ambito.setCurrentIndex(idx)
+                self.categoria_ambito.setCurrentIndex(idx)
+
+        principal = self.servicio_finanzas.obtener_moneda_principal()
+        self._actualizar_resumen_impuestos(ambito, str(principal["simbolo"]))
+
+        dec = obtener_decimales_monto_ui()
+        self.cuenta_saldo_inicial.actualizar_decimales(dec)
+        self.categoria_presupuesto.actualizar_decimales(dec)
+
+        mapa_monedas = self.servicio_finanzas.obtener_mapa_monedas()
+        self._poblar_monedas_y_selectores()
+        self._poblar_tabla_cuentas(ambito, dec, mapa_monedas)
+        self._poblar_tabla_categorias(ambito, dec, str(principal["codigo"]).upper())
 
 
 __all__ = ["VistaCuentasCategorias"]

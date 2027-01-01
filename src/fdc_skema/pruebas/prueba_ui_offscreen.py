@@ -2360,6 +2360,107 @@ def main() -> None:
             "Pulsar Ctrl+Alt+C nuevamente desde la calculadora debe devolver el foco al mismo campo del cuerpo.",
         )
 
+        # Formularios diferenciados de Ingreso / Egreso / Transferencia y DialogoMovimientoCuenta en áreas de cuentas
+        from fdc_skema.interfaz.componentes.dialogo_movimiento_cuenta import DialogoMovimientoCuenta
+
+        vm = ventana.vista_movimientos
+        ventana.cambiar_a_ambito("personal")
+        ventana.activar_pestana_por_indice(1)
+        _procesar_eventos(app)
+
+        vm.boton_modo_ingreso.click()
+        _procesar_eventos(app)
+        _asegurar(
+            vm.selector_tipo.currentData() == "ingreso"
+            and "Receptora" in vm.caja_bloque_cuenta.title()
+            and "#10B981" in vm.marco_identidad_formulario.styleSheet()
+            and vm.contenedor_cuotas.isHidden()
+            and vm.selector_cuenta_destino.isHidden(),
+            "VistaMovimientos no activó correctamente el estilo de formulario de Ingreso.",
+        )
+
+        vm.boton_modo_gasto.click()
+        _procesar_eventos(app)
+        _asegurar(
+            vm.selector_tipo.currentData() == "gasto"
+            and "Pagadora" in vm.caja_bloque_cuenta.title()
+            and "#EF4444" in vm.marco_identidad_formulario.styleSheet()
+            and not vm.contenedor_cuotas.isHidden(),
+            "VistaMovimientos no activó correctamente el estilo de formulario de Egreso.",
+        )
+
+        vm.boton_modo_transferencia.click()
+        _procesar_eventos(app)
+        _asegurar(
+            vm.selector_tipo.currentData() == "transferencia"
+            and "#0284C7" in vm.marco_identidad_formulario.styleSheet()
+            and not vm.selector_cuenta_destino.isHidden()
+            and vm.contenedor_categoria.isHidden(),
+            "VistaMovimientos no activó correctamente el estilo de formulario de Transferencia.",
+        )
+
+        # Registrar cobro directo en cuenta Personal desde VistaMovimientos sin tocar saldo_inicial
+        sf = ventana.servicio_finanzas
+        mon_test = str(sf.obtener_moneda_principal()["codigo"])
+        id_cta_per = sf.agregar_cuenta("Banco Ingreso Test", "banco", "personal", mon_test, "100.00")
+        id_cta_neg = sf.agregar_cuenta("Caja Cobro Negocio", "efectivo", "negocio", mon_test, "250.00")
+        id_cat_ing = sf.agregar_categoria("Cobro Test", "ingreso", "personal", "operativo", "0.00")
+        vm.refrescar_datos("personal")
+        vm.boton_modo_ingreso.click()
+        idx_cta_per = vm.selector_cuenta_origen.findData(id_cta_per)
+        _asegurar(idx_cta_per >= 0, "No apareció la cuenta Personal en selector_cuenta_origen.")
+        vm.selector_cuenta_origen.setCurrentIndex(idx_cta_per)
+        _asegurar(
+            vm.selector_categoria.findData(id_cat_ing) >= 0,
+            "Las categorías de ingreso deben aparecer al usar el formulario de Ingreso.",
+        )
+        vm.campo_monto.establecer_valor("40.00")
+        vm.campo_descripcion.setText("Cobro prueba ingreso")
+        vm._guardar()
+        saldo_per_tras_vm = sf.calcular_saldo_cuenta(id_cta_per)
+        _asegurar(
+            saldo_per_tras_vm == Decimal("140.00"),
+            f"El ingreso desde VistaMovimientos debía dejar saldo en 140.00 y dio {saldo_per_tras_vm}.",
+        )
+
+        # DialogoMovimientoCuenta: sumar saldo en Personal y Negocio y validar presencia de botones en las 3 áreas
+        dlg_ing_per = DialogoMovimientoCuenta(sf, ambito="personal", id_cuenta_inicial=id_cta_per, tipo_inicial="ingreso")
+        dlg_ing_per.campo_monto.establecer_valor("60.00")
+        dlg_ing_per.campo_descripcion.setText("Abono cliente personal")
+        _asegurar(
+            "#10B981" in dlg_ing_per.marco_impacto.styleSheet()
+            and dlg_ing_per.registrar() is not None
+            and sf.calcular_saldo_cuenta(id_cta_per) == Decimal("200.00"),
+            "DialogoMovimientoCuenta en Personal no sumó correctamente 60.00 al saldo actual.",
+        )
+
+        dlg_ing_neg = DialogoMovimientoCuenta(sf, ambito="negocio", id_cuenta_inicial=id_cta_neg, tipo_inicial="ingreso")
+        dlg_ing_neg.campo_monto.establecer_valor("150.00")
+        dlg_ing_neg.campo_descripcion.setText("Cobro factura negocio")
+        _asegurar(
+            dlg_ing_neg.registrar() is not None
+            and sf.calcular_saldo_cuenta(id_cta_neg) == Decimal("400.00"),
+            "DialogoMovimientoCuenta en Negocio no sumó correctamente 150.00 al saldo actual.",
+        )
+
+        cta_per_row = next(c for c in sf.obtener_saldos_cuentas("personal") if int(c["id"]) == id_cta_per)
+        _asegurar(
+            Decimal(str(cta_per_row["saldo_inicial"])) == Decimal("100.00"),
+            "Registrar ingresos no debe modificar saldo_inicial de la cuenta.",
+        )
+
+        dialogo_cfg._refrescar_tablas_ambito("personal")
+        _asegurar(
+            hasattr(ventana.vista_cuentas, "boton_cuenta_ingreso")
+            and hasattr(ventana.vista_cuentas, "boton_cuenta_egreso")
+            and hasattr(ventana.vista_estados_cuenta, "boton_registrar_ingreso_cuenta")
+            and hasattr(ventana.vista_estados_cuenta, "boton_registrar_egreso_cuenta")
+            and "btn_cta_ingreso" in dialogo_cfg._ctrl_personal
+            and "btn_cta_egreso" in dialogo_cfg._ctrl_negocio
+            and dialogo_cfg._ctrl_personal["tabla_cuentas"].columnCount() == 6,
+            "Faltan botones + Ingreso / − Egreso o la columna Saldo actual en las áreas de cuentas.",
+        )
+
         print("OK [15/15]: v0.2.0 UI offscreen (5x5 plantillas, impresión, Kanban+Archivo, Voz HUD, Actualizaciones y Web/SEO).")
         print("EXITO TOTAL: 15/15 bloques de la prueba UI offscreen aprobados.")
     finally:

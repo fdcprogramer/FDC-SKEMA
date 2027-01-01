@@ -49,6 +49,41 @@ TABLAS_ESQUEMA = (
     "plantillas_personalizadas",
 )
 
+SENTENCIAS_PURGA_TABLAS: tuple[tuple[str, str], ...] = (
+    ("tablero_kanban", "DELETE FROM tablero_kanban;"),
+    ("documentos_lineas", "DELETE FROM documentos_lineas;"),
+    ("documentos", "DELETE FROM documentos;"),
+    ("movimientos", "DELETE FROM movimientos;"),
+    ("inventario", "DELETE FROM inventario;"),
+    ("contactos", "DELETE FROM contactos;"),
+    ("metas_ahorro", "DELETE FROM metas_ahorro;"),
+    ("deudas", "DELETE FROM deudas;"),
+    ("elementos_patrimonio", "DELETE FROM elementos_patrimonio;"),
+    ("eventos_agenda", "DELETE FROM eventos_agenda;"),
+    ("notas_cuaderno", "DELETE FROM notas_cuaderno;"),
+    ("categorias", "DELETE FROM categorias;"),
+    ("cuentas", "DELETE FROM cuentas;"),
+)
+
+CONSULTAS_CONTEO_ESQUEMA: tuple[tuple[str, str], ...] = (
+    ("monedas", "SELECT COUNT(*) AS total FROM monedas;"),
+    ("cuentas", "SELECT COUNT(*) AS total FROM cuentas;"),
+    ("categorias", "SELECT COUNT(*) AS total FROM categorias;"),
+    ("contactos", "SELECT COUNT(*) AS total FROM contactos;"),
+    ("inventario", "SELECT COUNT(*) AS total FROM inventario;"),
+    ("movimientos", "SELECT COUNT(*) AS total FROM movimientos;"),
+    ("metas_ahorro", "SELECT COUNT(*) AS total FROM metas_ahorro;"),
+    ("deudas", "SELECT COUNT(*) AS total FROM deudas;"),
+    ("elementos_patrimonio", "SELECT COUNT(*) AS total FROM elementos_patrimonio;"),
+    ("eventos_agenda", "SELECT COUNT(*) AS total FROM eventos_agenda;"),
+    ("notas_cuaderno", "SELECT COUNT(*) AS total FROM notas_cuaderno;"),
+    ("configuracion_segura", "SELECT COUNT(*) AS total FROM configuracion_segura;"),
+    ("documentos", "SELECT COUNT(*) AS total FROM documentos;"),
+    ("documentos_lineas", "SELECT COUNT(*) AS total FROM documentos_lineas;"),
+    ("tablero_kanban", "SELECT COUNT(*) AS total FROM tablero_kanban;"),
+    ("plantillas_personalizadas", "SELECT COUNT(*) AS total FROM plantillas_personalizadas;"),
+)
+
 
 class ErrorBovedaBloqueada(PermissionError):
     """Indica intento de acceso a la base mientras la bóveda está bloqueada."""
@@ -806,7 +841,7 @@ class GestorBaseDatos:
         )
 
     @staticmethod
-    def _validar_bytes_sqlite_delete(datos: bytes) -> None:
+    def _validar_bytes_sqlite_sin_wal(datos: bytes) -> None:
         if len(datos) < 20:
             raise ValueError("Contenido SQLite inválido para deserializar")
         if datos[:16] != FIRMA_SQLITE:
@@ -835,7 +870,7 @@ class GestorBaseDatos:
                     espejo.close()
         finally:
             conexion.close()
-        self._validar_bytes_sqlite_delete(datos)
+        self._validar_bytes_sqlite_sin_wal(datos)
         return datos
 
     @staticmethod
@@ -874,12 +909,12 @@ class GestorBaseDatos:
         if self._conexion_memoria is None or self._clave_memoria is None or self._sal_boveda is None:
             return
         datos = bytes(self._conexion_memoria.serialize())
-        self._validar_bytes_sqlite_delete(datos)
+        self._validar_bytes_sqlite_sin_wal(datos)
         cifrado = cifrar_con_clave(bytes(self._clave_memoria), self._sal_boveda, datos)
         self._escritura_atomica(self.ruta_boveda, cifrado)
 
     def _abrir_conexion_memoria(self, bytes_bd: bytes, clave: bytes, sal: bytes) -> None:
-        self._validar_bytes_sqlite_delete(bytes_bd)
+        self._validar_bytes_sqlite_sin_wal(bytes_bd)
         if self._conexion_memoria is not None:
             self._conexion_memoria.close()
         limpiar_secreto_memoria(self._clave_memoria)
@@ -921,7 +956,7 @@ class GestorBaseDatos:
         finally:
             conexion_tmp.close()
 
-        self._validar_bytes_sqlite_delete(datos)
+        self._validar_bytes_sqlite_sin_wal(datos)
         sal = os.urandom(LONGITUD_SAL)
         clave = derivar_clave_argon2id(contrasena, sal)
         cifrado = cifrar_con_clave(clave, sal, datos)
@@ -962,7 +997,7 @@ class GestorBaseDatos:
             self._persistir_memoria_activa()
             return
         datos = bytes(self._conexion_memoria.serialize())
-        self._validar_bytes_sqlite_delete(datos)
+        self._validar_bytes_sqlite_sin_wal(datos)
         sal = os.urandom(LONGITUD_SAL)
         clave = derivar_clave_argon2id(contrasena, sal)
         cifrado = cifrar_con_clave(clave, sal, datos)
@@ -978,7 +1013,7 @@ class GestorBaseDatos:
         bytes_bd, _clave_actual, _sal_actual = descifrar_paquete_con_clave(contrasena_actual, contenido)
         if self._conexion_memoria is not None:
             bytes_bd = bytes(self._conexion_memoria.serialize())
-        self._validar_bytes_sqlite_delete(bytes_bd)
+        self._validar_bytes_sqlite_sin_wal(bytes_bd)
         sal_nueva = os.urandom(LONGITUD_SAL)
         clave_nueva = derivar_clave_argon2id(contrasena_nueva, sal_nueva)
         cifrado = cifrar_con_clave(clave_nueva, sal_nueva, bytes_bd)
@@ -1023,7 +1058,7 @@ class GestorBaseDatos:
                 datos = bytes(espejo.serialize())
             finally:
                 espejo.close()
-        self._validar_bytes_sqlite_delete(datos)
+        self._validar_bytes_sqlite_sin_wal(datos)
         self._escritura_atomica(destino, datos)
         return destino
 
@@ -1085,32 +1120,16 @@ class GestorBaseDatos:
                 ruta_respaldo = carpeta_respaldo / f"respaldo_previo_purga_{sello}.sqlite3"
                 self.respaldar_a_archivo(ruta_respaldo)
 
-        tablas_a_vaciar = (
-            "tablero_kanban",
-            "documentos_lineas",
-            "documentos",
-            "movimientos",
-            "inventario",
-            "contactos",
-            "metas_ahorro",
-            "deudas",
-            "elementos_patrimonio",
-            "eventos_agenda",
-            "notas_cuaderno",
-            "categorias",
-            "cuentas",
-        )
         with self.conectar() as conexion:
-            for tabla in tablas_a_vaciar:
-                conexion.execute(f"DELETE FROM {tabla};")
+            for _nombre, sentencia_sql in SENTENCIAS_PURGA_TABLAS:
+                conexion.execute(sentencia_sql)
             existe_secuencia = conexion.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence';"
             ).fetchone()
             if existe_secuencia is not None:
-                marcadores = ", ".join("?" for _ in tablas_a_vaciar)
-                conexion.execute(
-                    f"DELETE FROM sqlite_sequence WHERE name IN ({marcadores});",
-                    tablas_a_vaciar,
+                conexion.executemany(
+                    "DELETE FROM sqlite_sequence WHERE name = ?;",
+                    [(nombre,) for nombre, _sql in SENTENCIAS_PURGA_TABLAS],
                 )
             if not conservar_monedas:
                 conexion.execute("DELETE FROM monedas;")
@@ -1210,8 +1229,8 @@ class GestorBaseDatos:
     def resumen_estado_tablas(self) -> dict[str, int]:
         resultado: dict[str, int] = {}
         with self.conectar() as conexion:
-            for tabla in TABLAS_ESQUEMA:
-                fila = conexion.execute(f"SELECT COUNT(*) AS total FROM {tabla};").fetchone()
+            for tabla, consulta_sql in CONSULTAS_CONTEO_ESQUEMA:
+                fila = conexion.execute(consulta_sql).fetchone()
                 resultado[tabla] = int(fila["total"]) if fila else 0
         return resultado
 

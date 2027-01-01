@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -29,21 +29,13 @@ from fdc_skema.interfaz.vistas._ayudantes import (
     formatear_dinero,
     formatear_dinero_mapa,
     obtener_decimales_monto_ui,
+    VistaPanelFinancieroBase,
 )
 from fdc_skema.nucleo.base_datos import convertir_a_decimal, formatear_monto_contable
 
 
-class VistaOperaciones(QWidget):
+class VistaOperaciones(VistaPanelFinancieroBase):
     """Gestión de clientes/proveedores y catálogo dual de productos y materiales."""
-
-    cambio_registrado = Signal()
-
-    def __init__(self, servicio_finanzas, gestor_ajustes=None) -> None:
-        super().__init__()
-        self.servicio_finanzas = servicio_finanzas
-        self.gestor_ajustes = gestor_ajustes
-        self._ambito: str | None = None
-        self._construir_interfaz()
 
     def _construir_interfaz(self) -> None:
         diseno = QVBoxLayout(self)

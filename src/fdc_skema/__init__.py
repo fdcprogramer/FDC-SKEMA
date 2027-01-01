@@ -46,7 +46,7 @@ from fdc_skema.nucleo.rutas_sistema import (
 from fdc_skema.nucleo.seguridad_boveda import endurecer_proceso_linux
 from fdc_skema.nucleo.servicio_finanzas import ServicioFinanzas
 
-VERSION_APLICACION = "0.2.1"
+VERSION_APLICACION = "0.2.2"
 
 MAPA_BANDERAS_IPC: tuple[tuple[str, str], ...] = (
     ("--alternar-agenda", COMANDO_ALTERNAR_AGENDA),

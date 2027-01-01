@@ -32,6 +32,11 @@
     <binary>fdc-skema</binary>
   </provides>
   <releases>
+    <release version="0.2.2" date="2026-12-31">
+      <description>
+        <p>Formularios diferenciados por flujo contable (+ Ingreso / Cobro, − Egreso / Salida y ⇄ Transferencia) con vista previa de saldo en Decimal y botones directos para sumar ingresos o registrar egresos desde cualquier vista de cuentas (Cuentas, Estados de Cuenta y Configuración Personal/Negocio), más endurecimiento integral auditado con masterpython (bóveda AEAD FDCSKEMA2 con AAD retrocompatible con v1, SQL 100 % estático parametrizado, nomenclatura 100 % en español y reducción de complejidad ciclomática).</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-29">
       <description>
         <p>Corrección inmediata de atajos globales en KDE Plasma 6 / Wayland (KGlobalAccel): restaura la bandera SetPresent | NoAutoloading (uint32 6) al registrar /component/fdc_skema para mantener activos Ctrl+Alt+S (traer encima), Ctrl+Alt+A, Ctrl+Alt+F, Ctrl+Alt+1/2 y Ctrl+Alt+M desde cualquier aplicación abierta, y refuerza la elevación del Espacio de Trabajo sobre ventanas activas en KWin 6 Wayland (keepAbove + raiseWindow).</p>

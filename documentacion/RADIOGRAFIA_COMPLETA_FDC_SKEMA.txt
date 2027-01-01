@@ -1,5 +1,5 @@
 ================================================================================
-RADIOGRAFÍA COMPLETA DE LA APLICACIÓN — FDC-SKEMA (v0.2.1)
+RADIOGRAFÍA COMPLETA DE LA APLICACIÓN — FDC-SKEMA (v0.2.2)
 ================================================================================
 Desarrollador: FDC Electronics Software (fdcprogramer)
 Licencia: GNU GPLv3 (Código abierto)
